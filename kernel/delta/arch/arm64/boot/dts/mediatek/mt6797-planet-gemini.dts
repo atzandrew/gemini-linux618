@@ -2,7 +2,7 @@
 /*
  * Planet Computers Gemini PDA (MediaTek MT6797X).
  *
- * Phase P1 "escape test" board file: CPUs (A53 only), timer, GIC, clocks,
+ * Phase P1 "escape test" board file: CPUs (A53 online only), timer, GIC, clocks,
  * pinctrl, watchdog, UART0 and LK's framebuffer through simple-framebuffer.
  * No PMIC, no display pipeline, no panel, no power domains.
  *
@@ -16,13 +16,27 @@
 #include "mt6797.dtsi"
 
 /*
- * The A72 pair needs the vendor power-up sequence (DA9214 BUCKB rail, SPM
- * un-isolate, SRAM LDO) before PSCI CPU_ON; a bare CPU_ON hard-freezes the
- * board (6.6 port, docs/mobile-nixos-port-feasibility.md). Not described
- * until that sequence is ported.
+ * LK's target_fdt_cpus() reads reg and clock-frequency from every CPU node
+ * and counts cores per cluster; without them the first k0 image never
+ * reached the kernel (2026-12-03), while the 6.6 port's tree, which has
+ * both and all ten CPUs, boots. Values as the 6.6 port (stock DT).
+ *
+ * The A72 pair (cpu8/9) stays described for LK but must not be brought up:
+ * a bare PSCI CPU_ON without the vendor power-up sequence (DA9214 BUCKB,
+ * SPM un-isolate, SRAM LDO) hard-freezes the board. maxcpus=8 on the
+ * cmdline keeps them offline (bin/build-boot-img.sh refuses A72 nodes
+ * without it).
  */
-/delete-node/ &cpu8;
-/delete-node/ &cpu9;
+&cpu0 { clock-frequency = <0x52e8f9c0>; };
+&cpu1 { clock-frequency = <0x52e8f9c0>; };
+&cpu2 { clock-frequency = <0x52e8f9c0>; };
+&cpu3 { clock-frequency = <0x52e8f9c0>; };
+&cpu4 { clock-frequency = <0x743aa380>; };
+&cpu5 { clock-frequency = <0x743aa380>; };
+&cpu6 { clock-frequency = <0x743aa380>; };
+&cpu7 { clock-frequency = <0x743aa380>; };
+&cpu8 { clock-frequency = <0x88601c00>; };
+&cpu9 { clock-frequency = <0x88601c00>; };
 
 / {
 	model = "Planet Computers Gemini PDA";

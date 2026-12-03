@@ -26,8 +26,8 @@ BOOT_PART_SIZE=$((16 * 1024 * 1024))
 #  - bootopt=... log_buf_len=4M: stock header cmdline, kept verbatim; LK
 #    parses bootopt= itself.
 #  - maxcpus=8 nokaslr: as the 6.6 port. Bringing up the A72 pair (cpu8/9)
-#    without the vendor power-up sequence hard-freezes the board; the DTB
-#    also has no A72 nodes (checked below).
+#    without the vendor power-up sequence hard-freezes the board; LK needs
+#    their DT nodes, so maxcpus=8 is what keeps them off (checked below).
 #  - console=tty0 fbcon=rotate:3: LK's framebuffer is portrait, the device
 #    is held landscape.
 #  - *_ignore_unused: keep LK's display clocks, power and rails on.
@@ -57,7 +57,9 @@ grep -qE '"mediatek,mt6797-pwrap"' <<<"$DTS_TEXT" \
 		| grep -q 'status = "disabled"' || refuse "pwrap node enabled"; }
 grep -qE '"mediatek,mt6351[^"]*"' <<<"$DTS_TEXT" && refuse "mt6351 node in DTB"
 grep -qE 'mediatek,mt63[0-9]+-keys' <<<"$DTS_TEXT" && refuse "PMIC keys node in DTB"
-grep -q '"arm,cortex-a72"' <<<"$DTS_TEXT" && refuse "A72 CPU node in DTB"
+# LK needs the A72 nodes (target_fdt_cpus); only maxcpus=8 keeps them off.
+grep -q '"arm,cortex-a72"' <<<"$DTS_TEXT" && ! grep -qw 'maxcpus=8' <<<"$CMDLINE" \
+	&& refuse "A72 CPU nodes in DTB without maxcpus=8"
 grep -qE '^CONFIG_(MTK_PMIC_WRAP|KEYBOARD_MTK_PMIC)=' "$KCONF" \
 	&& refuse "pwrap/PMIC keys driver in kernel config"
 # Rule 4, panel: no display pipeline, no panel, no bias regulator, and no

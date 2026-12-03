@@ -94,3 +94,23 @@ Test order: (1) k0-boot.img: text and "alive" lines, read the atag line,
 then the 10 s hold; (2) k0-wdtest.img: self-reset within ~1 min (it then
 boots the same image and resets again until reflashed or held);
 (3) k0-panictest.img: panic at ~20 s, watchdog reset after it.
+
+## 2026-12-03 — k0 boot loop; k1 = CPU nodes as LK expects
+
+- k0-boot.img: logo ~15 s, reset, repeat (watchdog-style loop; nothing of
+  ours in pstore afterwards).
+- Hybrid k0h (same kernel + initramfs, the 6.6 port's DTB with mmsys and
+  USB nodes disabled; built by hand on the flashing host, sha256
+  51eae52b…): **no loop**. pstore after a stock boot: 6.18.58-gemini on 8
+  A53s, mtk-wdt "Watchdog enabled (timeout=31 sec)", init owns it; LK's
+  `mblock-3-framebuffer` reservation at 0x7dfb0000..0x7ff3ffff (matches
+  our simple-framebuffer base). The atag,videolfb properties were not
+  printed (absent under /chosen with that DTB). => kernel and config fine,
+  our DTB is what LK or the early kernel rejects.
+- LK (`lk` partition, read only) `target_fdt_cpus()` reads `reg` and
+  `clock-frequency` from every CPU node and counts cores per cluster
+  ("cpu %d clock-frequency not found"). Our k0 DTB had no
+  clock-frequency and no A72 nodes; the 6.6 DTB has both.
+- k1: CPU clock-frequency as the 6.6 port, cpu8/9 kept for LK,
+  `maxcpus=8` keeps them offline (build-boot-img.sh refuses A72 nodes
+  without it). k1-boot.img sha256 aaee4fad…
