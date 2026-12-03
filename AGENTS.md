@@ -25,7 +25,9 @@ as the Cosmo did. The 6.6 port's findings remain the reference.
 
 ## Status (2026-12-03)
 
-First kernel built (6.18.58-gemini, docs/session-log.md); nothing flashed.
+k1 boots on the device (6.18.58-gemini, initramfs only). Both escapes
+observed 2026-12-03: power + side-key hold and watchdog self-reset (also
+after a panic). Experimental images may be flashed under rule 5.
 - `kernel/BASE` pins v6.18.58 (`2926d88bb7fc`), same as the Cosmo.
 - Stock source: Planet/Gemian 3.18 BSP, `gemian/gemini-linux-kernel-3.18`
   (`8cfe659`), board = `aeon6797_6m_n_defconfig` + `aeon6797_6m_n.dts`
@@ -76,10 +78,9 @@ Stock capture 2026-12-03 answered most of these (`docs/p0-findings.md`).
 2. Framebuffer: 1080x2160, stride 4352, 32 bpp (answered). Still open:
    the scanout base under our DT (stock reserves 0x7dfb0000, its atag says
    0x5e605000) — read the atag at first boot.
-3. Power-key reset: armed by the boot chain, `TOP_RST_MISC` 0x02b6 =
-   0x1201 (answered). On the 6.6 port a ~10 s power + side-key hold
-   resets the board (gemini-nixos `docs/power-states.md`). Still to be
-   seen to fire on a 6.18 image.
+3. ~~Power-key reset~~ seen to fire on k1 (2026-12-03): power + side-key
+   hold resets the board. `TOP_RST_MISC` 0x02b6 = 0x1201 as left by the
+   boot chain; no 6.18 driver may change it without a new check.
 4. Watchdog: **LK leaves it armed** (gemini-nixos session-log
    2026-09-10e: with mtk_wdt unbound the board reset ~20 s into boot; an
    older note saying "disarmed" is wrong). Mainline mtk_wdt keeps it fed;

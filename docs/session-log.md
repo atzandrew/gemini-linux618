@@ -114,3 +114,17 @@ boots the same image and resets again until reflashed or held);
 - k1: CPU clock-frequency as the 6.6 port, cpu8/9 kept for LK,
   `maxcpus=8` keeps them offline (build-boot-img.sh refuses A72 nodes
   without it). k1-boot.img sha256 aaee4fad…
+
+## 2026-12-03 — k1 boots; both escapes observed
+
+- k1-boot.img: LK hands over; fbcon text on LK's framebuffer (simpledrm),
+  init alive and feeding the watchdog. Harmless: pinctrl "failed to add
+  EINT, but pinctrl still can work" (mainline mt6797 pinctrl node has no
+  EINT block), "regulator: not disabling unused regulators".
+- **Escape 1 PASS**: power + side-key hold resets the board from the
+  running 6.18 kernel.
+- **Escape 2 PASS**: k1-wdtest.img (sha256 19928a9a…), watchdog armed and
+  not fed: the board reset by itself ~30 s after init stopped feeding it
+  (timeout 31 s) and booted again.
+- **Panic path PASS**: k1-panictest.img (sha256 b903faa6…), sysrq panic
+  at ~20 s, `panic=0` halt, watchdog reset ~1 min after boot, self-boot.
