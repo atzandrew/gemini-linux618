@@ -35,11 +35,17 @@ command -v fbset >/dev/null && fbset -i > "$OUT/fbset.txt" 2>&1
 
 log "GPU, cpufreq, regulators, eMMC, watchdog"
 mkdir -p "$OUT/proc-vendor"
-for d in /proc/gpufreq /proc/mali /proc/cpufreq /proc/wdk /proc/mtk_battery_cmd; do
-	[ -d "$d" ] || continue
-	for f in "$d"/*; do [ -f "$f" ] && grab "$f" "proc-vendor/$(echo "$f" | sed 's|^/proc/||; s|/|__|g')"; done
+# Vendor /proc files are read from this allowlist ONLY: some stock read
+# handlers act on read. Reading /proc/mtk_battery_cmd/current_cmd disables
+# charging (current_cmd_read() sets cmd_discharging = 1,
+# drivers/power/mediatek/battery_common.c); hit on 2026-12-03.
+for f in /proc/gpufreq/gpufreq_opp_dump /proc/gpufreq/gpufreq_var_dump \
+         /proc/gpufreq/gpufreq_state /proc/gpufreq/gpufreq_power_dump \
+         /proc/cpufreq/cpufreq_freq /proc/cpufreq/cpufreq_volt \
+         /proc/cpufreq/cpufreq_oppidx /proc/mali/frequency \
+         /proc/mali/utilization /proc/wdk; do
+	[ -f "$f" ] && grab "$f" "proc-vendor/$(echo "$f" | sed 's|^/proc/||; s|/|__|g')"
 done
-grab /proc/wdk proc-vendor/wdk
 find /sys/devices -maxdepth 4 -iname '*mali*' > "$OUT/mali-paths.txt" 2>/dev/null
 while read -r p; do
 	for f in "$p"/*; do [ -f "$f" ] && grab "$f" "gpu__$(basename "$p")__$(basename "$f")"; done
