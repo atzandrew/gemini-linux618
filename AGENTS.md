@@ -25,7 +25,7 @@ as the Cosmo did. The 6.6 port's findings remain the reference.
 
 ## Status (2026-12-03)
 
-Day 0. No image has been built or flashed.
+First kernel built (6.18.58-gemini, docs/session-log.md); nothing flashed.
 - `kernel/BASE` pins v6.18.58 (`2926d88bb7fc`), same as the Cosmo.
 - Stock source: Planet/Gemian 3.18 BSP, `gemian/gemini-linux-kernel-3.18`
   (`8cfe659`), board = `aeon6797_6m_n_defconfig` + `aeon6797_6m_n.dts`
@@ -80,8 +80,10 @@ Stock capture 2026-12-03 answered most of these (`docs/p0-findings.md`).
    0x1201 (answered). On the 6.6 port a ~10 s power + side-key hold
    resets the board (gemini-nixos `docs/power-states.md`). Still to be
    seen to fire on a 6.18 image.
-4. Watchdog: **LK leaves it disarmed** (gemini-nixos
-   `docs/mobile-nixos-port-feasibility.md`), so our init must arm it.
+4. Watchdog: **LK leaves it armed** (gemini-nixos session-log
+   2026-09-10e: with mtk_wdt unbound the board reset ~20 s into boot; an
+   older note saying "disarmed" is wrong). Mainline mtk_wdt keeps it fed;
+   init takes `/dev/watchdog` over.
    A watchdog reset (EXRST with auto-restart) self-boots the board
    (gemini-nixos `docs/power-states.md`, field-verified 2026-08-31).
    Plain TOPRGU/PSCI reboot powers it off instead.

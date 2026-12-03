@@ -33,3 +33,23 @@
   MT6351 or PMIC-keys node, an A72 CPU node, panel/bias/DSI nodes or
   drivers, or `CONFIG_SUSPEND=y`. Cmdline keeps stock's `bootopt=`.
 - Not built yet: DTS, config fragment and initramfs come next.
+
+## 2026-12-03 — first DTS, config and kernel build (k0)
+
+- `mt6797-planet-gemini.dts` on mainline `mt6797.dtsi`: A53 only (A72
+  nodes deleted), UART0, simple-framebuffer at 0x7dfb0000 (1080x2160,
+  stride 4352, a8r8g8b8), 4 GiB memory, the 6.6 port's reserved-memory
+  set with the compatibles LK looks up (ATF, ATF ramdump, SCP share) and
+  the disabled `mediatek,scp` node LK needs before handover.
+- Corrected: LK leaves the watchdog **armed** (6.6 port, 2026-09-10e: the
+  board reset ~20 s into boot when mtk_wdt failed to bind). Mainline
+  mtk_wdt binds `watchdog@10007000` and keeps it fed.
+- Cmdline `panic=0`: mainline restart leaves this board in a dead limbo;
+  a halted kernel lets the watchdog expire instead (external reset,
+  self-boots).
+- Config: `gemini_defconfig` = Cosmo's trimmed base; `gemini.config`
+  turns off pwrap/MT6351, mediatek DRM/DSI/IOMMU/TPS65132, SCPSYS,
+  cpufreq, thermal, MMC, I2C, SPI, panfrost and system sleep.
+- Built on Hydra: 6.18.58-gemini, no warnings. Image.gz 7,864,639 B
+  (sha256 e9a3daa1…), DTB 9,289 B (sha256 84167ddc…). Not packed or
+  flashed (initramfs comes next).

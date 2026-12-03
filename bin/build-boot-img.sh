@@ -32,11 +32,13 @@ BOOT_PART_SIZE=$((16 * 1024 * 1024))
 #    is held landscape.
 #  - *_ignore_unused: keep LK's display clocks, power and rails on.
 #  - cpuidle.off=1: WFI only until a CPU idle test.
-#  - panic=10 oops=panic: an oops becomes a panic and a reset attempt; the
-#    watchdog, fed only while init is healthy, is the reset that counts
-#    (AGENTS.md rule 5).
-#  - ramoops.*: the pstore region LK reserves (0x44410000 + 0xe0000).
-CMDLINE="bootopt=64S3,32N2,64N2 log_buf_len=4M maxcpus=8 nokaslr console=tty0 fbcon=rotate:3 fbcon=font:TER16x32 consoleblank=0 clk_ignore_unused pd_ignore_unused regulator_ignore_unused cpuidle.off=1 loglevel=7 panic=10 oops=panic ramoops.mem_address=0x44410000 ramoops.mem_size=0xe0000 ramoops.record_size=0x1000 ramoops.console_size=0x40000 ramoops.pmsg_size=0x10000"
+#  - panic=0 oops=panic: an oops becomes a panic and the kernel then halts.
+#    Mainline's restart (WDT_SWRST only) leaves this board in a dead
+#    "limbo" that only the 10 s power + side hold leaves (gemini-nixos
+#    docs/power-states.md); a halted kernel stops feeding the watchdog,
+#    whose expiry is an external reset that self-boots (AGENTS.md rule 5).
+#  - pstore: ramoops is described in the DTB (stock region 0x44410000).
+CMDLINE="bootopt=64S3,32N2,64N2 log_buf_len=4M maxcpus=8 nokaslr console=tty0 fbcon=rotate:3 fbcon=font:TER16x32 consoleblank=0 clk_ignore_unused pd_ignore_unused regulator_ignore_unused cpuidle.off=1 loglevel=7 panic=0 oops=panic"
 CMDLINE="$CMDLINE${EXTRA_CMDLINE:+ $EXTRA_CMDLINE}"
 OUTNAME="${OUTNAME:-boot.img}"
 

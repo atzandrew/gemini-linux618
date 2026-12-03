@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Planet Computers Gemini PDA (MediaTek MT6797X).
+ *
+ * Phase P1 "escape test" board file: CPUs (A53 only), timer, GIC, clocks,
+ * pinctrl, watchdog, UART0 and LK's framebuffer through simple-framebuffer.
+ * No PMIC, no display pipeline, no panel, no power domains.
+ *
+ * Values: stock 3.18 live DT and the 6.6 port's board file (gemini-nixos
+ * devices/planet-geminipda/kernel/delta/arch/arm64/boot/dts/mediatek/
+ * mt6797-gemini-pda.dts), which boots through the same LK.
+ */
+
+/dts-v1/;
+
+#include "mt6797.dtsi"
+
+/*
+ * The A72 pair needs the vendor power-up sequence (DA9214 BUCKB rail, SPM
+ * un-isolate, SRAM LDO) before PSCI CPU_ON; a bare CPU_ON hard-freezes the
+ * board (6.6 port, docs/mobile-nixos-port-feasibility.md). Not described
+ * until that sequence is ported.
+ */
+/delete-node/ &cpu8;
+/delete-node/ &cpu9;
+
+/ {
+	model = "Planet Computers Gemini PDA";
+	chassis-type = "handset";
+	compatible = "planet,gemini-pda", "mediatek,mt6797";
+
+	aliases {
+		serial0 = &uart0;
+	};
+
+	chosen {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+		stdout-path = "serial0:921600n8";
+
+		/*
+		 * LK's framebuffer, left scanning out by LK. Base 0x7dfb0000 is
+		 * the address LK picks under a 4 GiB /memory node (6.6 port,
+		 * atag,videolfb, measured 2026-08-30/31); first boot prints the
+		 * atag to confirm. 1080x2160 visible, rows of 1088 pixels
+		 * (stride 4352), eBGRA8888 = a8r8g8b8 (stock capture
+		 * 2026-12-03). LK itself exports a no-map "mblock-3-framebuffer"
+		 * reservation for this region; a second reservation of the same
+		 * range hung the 6.6 port at boot, so none is added here.
+		 */
+		framebuffer@7dfb0000 {
+			compatible = "simple-framebuffer";
+			reg = <0 0x7dfb0000 0 0x8f7000>;
+			width = <1080>;
+			height = <2160>;
+			stride = <4352>;
+			format = "a8r8g8b8";
+		};
+	};
+
+	/* 4 GiB LPDDR3; LK rewrites this node with its own map. */
+	memory@40000000 {
+		device_type = "memory";
+		reg = <0 0x40000000 1 0x00000000>;
+	};
+
+	/*
+	 * Fixed carve-outs, as stock (live DT 2026-12-03) and the 6.6 port.
+	 * LK looks up the ATF and SCP entries by compatible before handover
+	 * and panics (mt_boot.c:1226) if one is missing (6.6 port, seen
+	 * 2026-07-04): keep those compatibles.
+	 */
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		spm-dummy@40000000 {
+			reg = <0 0x40000000 0 0x1000>;
+			no-map;
+		};
+
+		ramconsole@44400000 {
+			reg = <0 0x44400000 0 0x10000>;
+			no-map;
+		};
+
+		/* stock pstore region */
+		ramoops@44410000 {
+			compatible = "ramoops";
+			reg = <0 0x44410000 0 0xe0000>;
+			record-size = <0x8000>;
+			console-size = <0x40000>;
+			pmsg-size = <0x8000>;
+			ftrace-size = <0x8000>;
+		};
+
+		minirdump@444f0000 {
+			reg = <0 0x444f0000 0 0x10000>;
+			no-map;
+		};
+
+		atf-reserved-memory@44600000 {
+			compatible = "mediatek,mt6797-atf-reserved-memory";
+			reg = <0 0x44600000 0 0x10000>;
+			no-map;
+		};
+
+		atf-ramdump-memory@44610000 {
+			compatible = "mediatek,mt6797-atf-ramdump-memory";
+			reg = <0 0x44610000 0 0x30000>;
+			no-map;
+		};
+
+		cache-dump-memory@44640000 {
+			compatible = "mediatek,cache-dump-memory";
+			reg = <0 0x44640000 0 0x30000>;
+			no-map;
+		};
+
+		scp-share {
+			compatible = "mediatek,reserve-memory-scp_share";
+			no-map;
+			size = <0 0x1000000>;
+			alignment = <0 0x1000000>;
+			alloc-ranges = <0 0x40000000 0 0x50000000>;
+		};
+
+		preloader@44800000 {
+			reg = <0 0x44800000 0 0x100000>;
+			no-map;
+		};
+
+		lk@46000000 {
+			reg = <0 0x46000000 0 0x400000>;
+			no-map;
+		};
+	};
+
+	/*
+	 * LK's platform_fdt_scp() looks this node up by compatible and sets
+	 * its status; without it LK panics before handover (6.6 port,
+	 * 2026-07-04). Values from the stock DT. No driver binds it.
+	 */
+	scp@10020000 {
+		compatible = "mediatek,scp";
+		reg = <0 0x10020000 0 0x80000>,
+		      <0 0x100a0000 0 0x1000>,
+		      <0 0x100a4000 0 0x1000>;
+		interrupts = <GIC_SPI 199 IRQ_TYPE_LEVEL_HIGH>;
+		status = "disabled";
+	};
+};
+
+/*
+ * Console UART (921600, stock cmdline). The mainline mtk_wdt driver binds
+ * watchdog@10007000 from mt6797.dtsi and keeps LK's armed watchdog fed
+ * until init takes /dev/watchdog over.
+ */
+&uart0 {
+	status = "okay";
+};

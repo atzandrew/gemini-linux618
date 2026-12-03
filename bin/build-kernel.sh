@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Build the Gemini PDA kernel: pinned upstream base + file-tree delta + arm64
-# defconfig + config fragment (kernel/config/gemini.config).
+# Build the Gemini PDA kernel: pinned upstream base + file-tree delta +
+# kernel/config/gemini_defconfig + config fragment (kernel/config/gemini.config).
 #
 #   bin/build-kernel.sh            # fetch base if needed, overlay delta, build
 #   bin/build-kernel.sh dtbs       # just the DTB (quick check)
@@ -60,10 +60,11 @@ apply_delta() {
 
 configure() {
 	mkdir -p "$OBJ"
-	# arm64 defconfig, then the Gemini fragment. Documented choices
-	# (including every =n that keeps Linux away from the PMIC and the
-	# display) live in gemini.config.
-	"${MK[@]}" defconfig
+	# Base kernel/config/gemini_defconfig (the Cosmo's trimmed base), then
+	# the Gemini fragment. Documented choices (including every =n that
+	# keeps Linux away from the PMIC and the display) live in gemini.config.
+	cp "$ROOT/kernel/config/gemini_defconfig" "$OBJ/.config"
+	"${MK[@]}" olddefconfig
 	# KFRAG=file adds a test-only fragment on top (e.g. trace.config for
 	# a tracing kernel; pair it with KLOCAL=-tr1 for its own module tree).
 	"$SRC/scripts/kconfig/merge_config.sh" -m -O "$OBJ" \
