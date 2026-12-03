@@ -40,8 +40,8 @@ small part of it:
 | LCD bias | TI TPS65132, GPIO60 ENP / GPIO251 ENN | `ti,tps65132` |
 | Touch | SSD2092 touch (NT36772 also listed) | `solomon,ssd2092-touch` |
 | Keyboard | GPIO matrix + AW9523B expander | `gpio-matrix-keypad`, `awinic,aw9523b` |
-| GPU | Mali Midgard at 0x13040000, SPI 264 | stock: `arm,malit860`; 6.6: `arm,mali-t880` (to settle) |
-| Storage | eMMC (msdc0), microSD | `mediatek,mt6797-mmc` |
+| GPU | Mali Midgard at 0x13040000, SPI 264 | **Mali-T880 MP4 r1p0** (read on stock 2026-12-03; stock DT says t860) |
+| Storage | eMMC (msdc0, HS400 on stock), microSD | `mediatek,mt6797-mmc` |
 | Wi-Fi/BT | CONNSYS (MT6797 combo) | `mediatek,mt6797-consys` |
 | Console | UART0 at 921600 | `serial0:921600n8` |
 | RAM | 4 GiB at 0x40000000 | |

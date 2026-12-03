@@ -1,6 +1,6 @@
 # AGENTS.md — gemini-linux618: mainline Linux 6.18 LTS on the Gemini PDA
 
-Read this first, then `docs/hardware-map.md`, `docs/old-port-inventory.md`
+Read this first, then `docs/p0-findings.md`, `docs/hardware-map.md`, `docs/old-port-inventory.md`
 and `docs/session-log.md`.
 
 Sister projects (same owner, same methods — reuse their code and lessons):
@@ -68,16 +68,20 @@ Day 0. No image has been built or flashed.
 
 ## Open questions blocking first boot (P0)
 
-1. Boot image format LK accepts: header v0, `Image.gz` + appended DTB
-   (gemini-nixos `docs/boot-process.md` §1). Does LK patch our DTB
-   (`/chosen`, memory, reserved-memory)? Compare `/proc/device-tree` from
-   the 6.6 port.
-2. LK framebuffer address, size, stride and format for simpledrm (the 6.6
-   port's `geminipda-fb` has them).
-3. Power-key long-press reset on MT6351: which register and bit, the
-   preloader value, and what mainline `mtk-pmic-keys` does to it.
-4. Watchdog: does LK leave it running? (6.6 delta carries `mtk_wdt.c`.)
-5. Console: UART pads, or framebuffer + ramoops only.
+Stock capture 2026-12-03 answered most of these (`docs/p0-findings.md`).
+
+1. ~~Boot handover~~ LK patches `/memory`, `/reserved-memory`, cmdline
+   (answered). Still open: whether LK accepts our DTB unchanged in format
+   (6.6 port says yes: header v0, Image.gz + appended DTB).
+2. Framebuffer: 1080x2160, stride 4352, 32 bpp (answered). Still open:
+   the scanout base under our DT (stock reserves 0x7dfb0000, its atag says
+   0x5e605000) — read the atag at first boot.
+3. Power-key reset: armed by the boot chain, `TOP_RST_MISC` 0x02b6 =
+   0x1201 (answered). Still to be seen to fire on a 6.18 image.
+4. Watchdog: stock kernel kicks every 20 s, timeout 30 s. Still open:
+   is it armed at handover?
+5. Console: UART0 921600 exists in the cmdline; no pads known yet.
+   Framebuffer + ramoops otherwise.
 
 ## Where things live
 
