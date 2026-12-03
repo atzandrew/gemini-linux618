@@ -53,3 +53,44 @@
 - Built on Hydra: 6.18.58-gemini, no warnings. Image.gz 7,864,639 B
   (sha256 e9a3daa1…), DTB 9,289 B (sha256 84167ddc…). Not packed or
   flashed (initramfs comes next).
+
+## 2026-12-03 — initramfs and k0 images; pre-flash check (AGENTS.md rule 5)
+
+Images (packed on Hydra, staged on the flashing host in
+`readytoflash/gemini618/`), all kernel 6.18.58-gemini from `2d03221`:
+
+| Image | sha256 | Extra cmdline |
+|---|---|---|
+| k0-boot.img | 69187036bdef… | — |
+| k0-wdtest.img | 5f826e68d5e0… | gemini.wdtest=1 |
+| k0-panictest.img | f0e181831d34… | gemini.panictest=1 |
+
+Layout checked: v0 header, kernel @0x40200000, DTB appended at the end
+of the kernel payload (offset 7,864,639, 9,289 B), cmdline as
+`bin/build-boot-img.sh`.
+
+Pre-flash check (new kernel config, reset path, display):
+- **PMIC**: no pwrap node in the DTB, `MTK_PMIC_WRAP`, `MFD_MT6397` and
+  PMIC keys off → the kernel cannot write the MT6351, so the power-key
+  reset bits stay as the boot chain set them.
+- **Panel (rule 4)**: no DSI, panel or bias node or driver; no mediatek
+  DRM; `CONFIG_SUSPEND` and hibernation off. Linux only writes text into
+  LK's framebuffer memory through simpledrm. LK's panel setup is untouched.
+- **A72**: no A72 CPU nodes, `maxcpus=8`.
+- **Escape 1**: 10 s power + side-key hold (PMIC hardware reset, seen on
+  the 6.6 port; this kernel cannot reach the PMIC). To be re-observed on
+  k0.
+- **Escape 2**: LK-armed watchdog, kept fed by mtk_wdt and then by init;
+  a hang before init, a stuck init or a panic (`panic=0`) lets it expire,
+  and a watchdog reset self-boots. To be observed with k0-wdtest and
+  k0-panictest.
+- **Way back**: the preloader download mode is in the boot ROM chain,
+  before LK, so mtkclient reaches it whatever is in `boot`; stock
+  `debian_boot.img` is staged.
+- Screen expectations: LK logo, then fbcon text (white on black,
+  landscape), no patterns.
+
+Test order: (1) k0-boot.img: text and "alive" lines, read the atag line,
+then the 10 s hold; (2) k0-wdtest.img: self-reset within ~1 min (it then
+boots the same image and resets again until reflashed or held);
+(3) k0-panictest.img: panic at ~20 s, watchdog reset after it.

@@ -1,0 +1,75 @@
+#!/bin/busybox sh
+# Gemini PDA bring-up initramfs (P1, escape tests). Derived from the
+# astro-linux618 and cosmo-linux618 initramfs. No root switch, no storage
+# access, no writes outside RAM.
+#
+# Signs of life are console text on LK's framebuffer (simpledrm + fbcon):
+#   no text at all          = kernel stuck before the console; the armed
+#                             watchdog resets the board in ~30 s
+#   "alive, uptime N s"     = init running and feeding the watchdog
+#                             (a new line every 30 s)
+# Escape tests (one per boot, set with EXTRA_CMDLINE):
+#   gemini.wdtest=1    watchdog armed and NOT fed: the board must reset by
+#                      itself within about a minute and boot again
+#   gemini.panictest=1 kernel panic after 20 s (sysrq c): with panic=0 the
+#                      kernel halts, the watchdog runs out, the board resets
+/bin/busybox --install -s /bin
+export PATH=/bin
+mkdir -p /proc /sys /dev /tmp
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev 2>/dev/null
+
+say() { echo "$*" > /dev/tty0 2>/dev/null; echo "gemini-init: $*" > /dev/kmsg 2>/dev/null; }
+
+say "===== Gemini PDA mainline bring-up: initramfs reached ====="
+
+# Watchdog failsafe (AGENTS.md rule 5). LK leaves it armed and mtk_wdt
+# feeds it until /dev/watchdog is opened; from here on only this init
+# feeds it, so a stuck init or a halted kernel resets the board.
+WDT=/dev/watchdog0
+[ -e $WDT ] || WDT=/dev/watchdog
+if exec 3>"$WDT"; then
+	say "watchdog $WDT owned by init (fed every 5 s), timeout $(cat /sys/class/watchdog/watchdog0/timeout 2>/dev/null) s"
+else
+	say "WARNING: could not open $WDT - no timer failsafe"
+fi
+feed() { printf . >&3 2>/dev/null; }
+
+if grep -qw gemini.wdtest=1 /proc/cmdline; then
+	say "ESCAPE TEST: watchdog armed and NOT fed - board must reset within ~1 min"
+	while true; do sleep 60; done
+fi
+
+say "$(uname -a)"
+say "cmdline: $(cat /proc/cmdline)"
+say "cpus online: $(cat /sys/devices/system/cpu/online)"
+say "mem: $(grep -E 'MemTotal' /proc/meminfo)"
+say "drm: $(ls /sys/class/drm 2>/dev/null | tr '\n' ' ')"
+say "pstore: $(ls /sys/fs/pstore 2>/dev/null | tr '\n' ' ')"
+
+# What LK handed over (read only): framebuffer atag and LCM name, so the
+# simple-framebuffer base (0x7dfb0000) can be checked against LK's choice.
+C=/proc/device-tree/chosen
+for p in atag,videolfb-fb_base_h atag,videolfb-fb_base_l atag,videolfb-vramSize \
+         atag,videolfb-lcmname atag,videolfb-islcmfound; do
+	[ -e "$C/$p" ] && say "$p: $(hexdump -v -e '1/1 "%02x"' "$C/$p")"
+done
+say "LK reserved: $(ls /proc/device-tree/reserved-memory 2>/dev/null | tr '\n' ' ')"
+dmesg | grep -iE 'error|fail|unable|deferred' | tail -n 20 > /dev/tty0 2>/dev/null
+dmesg > /dev/pmsg0 2>/dev/null
+
+if grep -qw gemini.panictest=1 /proc/cmdline; then
+	say "ESCAPE TEST: kernel panic in 20 s - board must reset by watchdog"
+	i=0
+	while [ $i -lt 4 ]; do feed; sleep 5; i=$((i+1)); done
+	echo c > /proc/sysrq-trigger
+fi
+
+i=0
+while true; do
+	feed
+	sleep 5
+	i=$((i+1))
+	[ $((i % 6)) -eq 0 ] && say "alive, uptime $(cut -d' ' -f1 /proc/uptime) s"
+done
