@@ -1,0 +1,5 @@
+build/
+out/
+*.o
+# Device-unique partition backups never go in git (IMEI, NVRAM, seccfg)
+backup/

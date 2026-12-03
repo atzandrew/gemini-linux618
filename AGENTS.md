@@ -1,0 +1,92 @@
+# AGENTS.md — gemini-linux618: mainline Linux 6.18 LTS on the Gemini PDA
+
+Read this first, then `docs/hardware-map.md`, `docs/old-port-inventory.md`
+and `docs/session-log.md`.
+
+Sister projects (same owner, same methods — reuse their code and lessons):
+- `atzandrew/cosmo-linux618` — Cosmo Communicator (MT6771) on 6.18.
+  **The template for this repo**: build scripts, boot-image checks, escape
+  rules, simpledrm-first display, stock-first research.
+- `atzandrew/astro-linux618` — Astro Slide 5G (MT6873) on 6.18, the most
+  recent fresh start from the same template.
+- `atzandrew/gemini-nixos` — the previous Gemini port (MT6797 on 6.6).
+  **Reference only**: its docs hold the hardware facts (SPM sleep, panel
+  power, charger, DVFS); its kernel delta is not the base of this repo.
+  See `docs/old-port-inventory.md` for what is carried over and how.
+- `atzandrew/gemini-debian` — Debian 13 + Plasma 6 rootfs builder.
+
+## Why a fresh start (2026-12-03)
+
+The 6.6 port grew as a 12 MB delta (545 files, ~229k lines of C), most of
+it a vendor connectivity driver carried in bulk. Forward-porting that to
+6.18 would carry the same foundation forward. This repo instead starts
+from upstream 6.18 and adds each part on purpose, checked against stock,
+as the Cosmo did. The 6.6 port's findings remain the reference.
+
+## Status (2026-12-03)
+
+Day 0. No image has been built or flashed.
+- `kernel/BASE` pins v6.18.58 (`2926d88bb7fc`), same as the Cosmo.
+- Stock source: Planet/Gemian 3.18 BSP, `gemian/gemini-linux-kernel-3.18`
+  (`8cfe659`), board = `aeon6797_6m_n_defconfig` + `aeon6797_6m_n.dts`
+  + `mt6797.dtsi` + `aeon_gpio.dtsi`. Partial clone on the build host:
+  `~/Build/ref/gemini-linux-kernel-3.18` (read with `git show HEAD:path`).
+
+## Rules (inherited from cosmo-linux618 and gemini-nixos)
+
+1. **Base + file-tree delta, no patch files.** Upstream pinned in
+   `kernel/BASE`; changed/added kernel files live whole under
+   `kernel/delta/` at their kernel-relative path; config fragment in
+   `kernel/config/gemini.config`.
+2. **Stock first.** Every hardware value (register, voltage, GPIO, timing)
+   comes from the stock 3.18 source or stock DTS, with a `file:line`
+   receipt, or from a gemini-nixos doc that has one.
+3. **Record before you forget.** Every fact with a date and a receipt;
+   every session in `docs/session-log.md`; every flash logs kernel release
+   and image sha256.
+4. **Panel rule (CORE).** The panel is a Solomon SSD2092 TDDI, set up by
+   LK. A badly initialised panel flickers and can burn the LCD matrix
+   (seen 2026-09-04); a panel left biased in sleep burns it too (six
+   times, 2026-10).
+   - First boots use LK's framebuffer through simpledrm. No mediatek DSI
+     or display pipeline, no panel init, no `tps65132`/bias regulator.
+   - **Never suspend with the LCD bias on** (GPIO60 ENP / GPIO251 ENN
+     high). No suspend at all until the gemini-nixos panel power-off
+     (`panel_suspend`) and the `bias_check` guard have been ported.
+   - Any panel write (DCS, init table, bias GPIOs) needs the owner
+     present for the first test, one OK per write, and a stop at the first
+     flicker or colour fault.
+   - The framebuffer is not the panel state; judge the glass by eye.
+5. **Never flash an image that can strand the device.** Every
+   experimental image needs two escapes that have been **seen to fire**
+   (power-key long-press reset and a watchdog reset). Changes touching
+   PMIC keys, watchdog, reset path, display/panel or a new kernel config
+   need an explicit yes to a written pre-flash check.
+6. **Flashing.** Build here; flash from the flashing host with mtkclient
+   into p22 `boot`; the owner runs the mtk command. The way back is the
+   last known-good 6.6 boot image, or a fresh gemini-debian install.
+
+## Open questions blocking first boot (P0)
+
+1. Boot image format LK accepts: header v0, `Image.gz` + appended DTB
+   (gemini-nixos `docs/boot-process.md` §1). Does LK patch our DTB
+   (`/chosen`, memory, reserved-memory)? Compare `/proc/device-tree` from
+   the 6.6 port.
+2. LK framebuffer address, size, stride and format for simpledrm (the 6.6
+   port's `geminipda-fb` has them).
+3. Power-key long-press reset on MT6351: which register and bit, the
+   preloader value, and what mainline `mtk-pmic-keys` does to it.
+4. Watchdog: does LK leave it running? (6.6 delta carries `mtk_wdt.c`.)
+5. Console: UART pads, or framebuffer + ramoops only.
+
+## Where things live
+
+| Path | What |
+|---|---|
+| `kernel/BASE` | upstream pin |
+| `kernel/delta/` | changed/added kernel files, kernel-relative |
+| `kernel/config/gemini.config` | config fragment over arm64 defconfig |
+| `bin/` | build and device scripts (to port from cosmo-linux618) |
+| `docs/hardware-map.md` | SoC/board map and mainline status |
+| `docs/old-port-inventory.md` | what the 6.6 port had and how it carries over |
+| `docs/session-log.md` | dated log of every session |
