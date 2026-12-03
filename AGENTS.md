@@ -77,9 +77,14 @@ Stock capture 2026-12-03 answered most of these (`docs/p0-findings.md`).
    the scanout base under our DT (stock reserves 0x7dfb0000, its atag says
    0x5e605000) — read the atag at first boot.
 3. Power-key reset: armed by the boot chain, `TOP_RST_MISC` 0x02b6 =
-   0x1201 (answered). Still to be seen to fire on a 6.18 image.
-4. Watchdog: stock kernel kicks every 20 s, timeout 30 s. Still open:
-   is it armed at handover?
+   0x1201 (answered). On the 6.6 port a ~10 s power + side-key hold
+   resets the board (gemini-nixos `docs/power-states.md`). Still to be
+   seen to fire on a 6.18 image.
+4. Watchdog: **LK leaves it disarmed** (gemini-nixos
+   `docs/mobile-nixos-port-feasibility.md`), so our init must arm it.
+   A watchdog reset (EXRST with auto-restart) self-boots the board
+   (gemini-nixos `docs/power-states.md`, field-verified 2026-08-31).
+   Plain TOPRGU/PSCI reboot powers it off instead.
 5. Console: UART0 921600 exists in the cmdline; no pads known yet.
    Framebuffer + ramoops otherwise.
 

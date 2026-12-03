@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# Pack out/boot.img (for p22 `boot`): out/Image.gz with
+# out/mt6797-planet-gemini.dtb appended (bin/build-kernel.sh) + a busybox
+# initramfs from initramfs/ + the cmdline below, as an Android boot header
+# v0 image in the stock geometry (bin/mkbootimg.py; it reproduces stock
+# debian_boot.img and the 6.6 port's boot images byte for byte).
+#
+#   bin/build-boot-img.sh
+#   EXTRA_CMDLINE=gemini.wdtest=1 OUTNAME=boot-wdtest.img bin/build-boot-img.sh
+#
+# BUSYBOX=/path/to/static/busybox overrides the host's /usr/bin/busybox
+# (must be a static aarch64 binary).
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+OUT="$ROOT/out"
+BUSYBOX="${BUSYBOX:-/usr/bin/busybox}"
+DTB="$OUT/mt6797-planet-gemini.dtb"
+DTC="$ROOT/build/obj/scripts/dtc/dtc"
+KCONF="$ROOT/build/obj/.config"
+# p22 `boot` is 16 MiB (gemini-nixos docs/boot-process.md §7). The image is
+# padded to the full partition so nothing stale is left behind it.
+BOOT_PART_SIZE=$((16 * 1024 * 1024))
+
+# Header cmdline. LK adds its own arguments (docs/p0-findings.md).
+#  - bootopt=... log_buf_len=4M: stock header cmdline, kept verbatim; LK
+#    parses bootopt= itself.
+#  - maxcpus=8 nokaslr: as the 6.6 port. Bringing up the A72 pair (cpu8/9)
+#    without the vendor power-up sequence hard-freezes the board; the DTB
+#    also has no A72 nodes (checked below).
+#  - console=tty0 fbcon=rotate:3: LK's framebuffer is portrait, the device
+#    is held landscape.
+#  - *_ignore_unused: keep LK's display clocks, power and rails on.
+#  - cpuidle.off=1: WFI only until a CPU idle test.
+#  - panic=10 oops=panic: an oops becomes a panic and a reset attempt; the
+#    watchdog, fed only while init is healthy, is the reset that counts
+#    (AGENTS.md rule 5).
+#  - ramoops.*: the pstore region LK reserves (0x44410000 + 0xe0000).
+CMDLINE="bootopt=64S3,32N2,64N2 log_buf_len=4M maxcpus=8 nokaslr console=tty0 fbcon=rotate:3 fbcon=font:TER16x32 consoleblank=0 clk_ignore_unused pd_ignore_unused regulator_ignore_unused cpuidle.off=1 loglevel=7 panic=10 oops=panic ramoops.mem_address=0x44410000 ramoops.mem_size=0xe0000 ramoops.record_size=0x1000 ramoops.console_size=0x40000 ramoops.pmsg_size=0x10000"
+CMDLINE="$CMDLINE${EXTRA_CMDLINE:+ $EXTRA_CMDLINE}"
+OUTNAME="${OUTNAME:-boot.img}"
+
+file -L "$BUSYBOX" | grep -q "aarch64.*statically linked" \
+	|| { echo "$BUSYBOX is not a static aarch64 binary" >&2; exit 1; }
+[[ -f "$OUT/Image.gz" && -f "$DTB" && -f "$KCONF" ]] \
+	|| { echo "run bin/build-kernel.sh first" >&2; exit 1; }
+
+refuse() { echo "REFUSING ($1): see AGENTS.md rules 4 and 5" >&2; exit 1; }
+DTS_TEXT="$("$DTC" -q -I dtb -O dts "$DTB")"
+# Rule 5, strand risk: nothing may reach the PMIC until the MT6351 work is
+# reviewed (power-key reset lives in TOP_RST_MISC 0x02b6), and the A72
+# cluster must stay off.
+grep -qE '"mediatek,mt6797-pwrap"' <<<"$DTS_TEXT" \
+	&& { awk '/"mediatek,mt6797-pwrap"/{f=1} f{print} f&&/^\t*};$/{exit}' <<<"$DTS_TEXT" \
+		| grep -q 'status = "disabled"' || refuse "pwrap node enabled"; }
+grep -qE '"mediatek,mt6351[^"]*"' <<<"$DTS_TEXT" && refuse "mt6351 node in DTB"
+grep -qE 'mediatek,mt63[0-9]+-keys' <<<"$DTS_TEXT" && refuse "PMIC keys node in DTB"
+grep -q '"arm,cortex-a72"' <<<"$DTS_TEXT" && refuse "A72 CPU node in DTB"
+grep -qE '^CONFIG_(MTK_PMIC_WRAP|KEYBOARD_MTK_PMIC)=' "$KCONF" \
+	&& refuse "pwrap/PMIC keys driver in kernel config"
+# Rule 4, panel: no display pipeline, no panel, no bias regulator, and no
+# system sleep (the panel must be powered off before any sleep, and the
+# code that does that is not ported yet).
+grep -qE '"(ti,tps65132|solomon,ssd2092|mediatek,mt6797-dsi)"' <<<"$DTS_TEXT" \
+	&& refuse "panel, bias or DSI node in DTB"
+grep -qE '^CONFIG_(DRM_MEDIATEK|REGULATOR_TPS65132|PHY_MTK_MIPI_DSI)=' "$KCONF" \
+	&& refuse "display/bias driver in kernel config"
+grep -qE '^CONFIG_SUSPEND=y' "$KCONF" && refuse "CONFIG_SUSPEND=y (no sleep before panel-off is ported)"
+
+RD="$(mktemp -d)"
+trap 'rm -rf "$RD"' EXIT
+mkdir -p "$RD"/{bin,dev,proc,sys,tmp}
+cp "$BUSYBOX" "$RD/bin/busybox"
+cp "$ROOT/initramfs/init" "$RD/init"
+chmod 755 "$RD/init" "$RD/bin/busybox"
+( cd "$RD" && find . | LC_ALL=C sort | cpio -o -H newc --owner=0:0 --quiet ) \
+	| gzip -9n > "$OUT/initramfs.cpio.gz"
+
+python3 -I "$ROOT/bin/mkbootimg.py" --kernel "$OUT/Image.gz" --dtb "$DTB" \
+	--ramdisk "$OUT/initramfs.cpio.gz" --cmdline "$CMDLINE" -o "$OUT/$OUTNAME"
+SIZE=$(stat -c %s "$OUT/$OUTNAME")
+(( SIZE <= BOOT_PART_SIZE )) || { echo "$OUTNAME is $SIZE bytes, boot holds $BOOT_PART_SIZE" >&2; exit 1; }
+truncate -s "$BOOT_PART_SIZE" "$OUT/$OUTNAME"
+
+echo "busybox: $("$BUSYBOX" | head -1)"
+echo "cmdline: $CMDLINE"
+echo "$OUTNAME: $SIZE bytes used, padded to $BOOT_PART_SIZE"
+sha256sum "$OUT/initramfs.cpio.gz" "$OUT/$OUTNAME"
