@@ -145,3 +145,15 @@ boots the same image and resets again until reflashed or held);
   role, so no OTG boost on the charger. A bus stall from a missing clock
   would hang the kernel: watchdog reset (escape 2 observed). No PMIC,
   panel or sleep change. u1-boot.img sha256 550ea51b…
+
+## 2026-12-03 — u1 PASS: shell over USB
+
+- u1-boot.img boots; host (left USB-C port) sees CDC ECM, gets 10.15.20.2,
+  ping and the shell port work (`bin/gemini-sh`). UDC `configured`.
+- mtu3: "supply vusb33 not found, using dummy regulator" (no PMIC driver
+  yet; LK leaves VUSB33 on), high-speed, g_ether MACs as set.
+- LK atag,videolfb starts `00 00 fb 7d` = fb base **0x7dfb0000**
+  (little-endian), LCM `aeon_ssd2092_fhd_dsi`: the simple-framebuffer
+  base is confirmed under our DT. simpledrm on minor 0, fb0.
+- LK puts `maxcpus=5` in the cmdline ahead of ours; our later `maxcpus=8`
+  wins (cpus online 0-7).

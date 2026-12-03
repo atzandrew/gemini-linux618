@@ -28,6 +28,8 @@ as the Cosmo did. The 6.6 port's findings remain the reference.
 k1 boots on the device (6.18.58-gemini, initramfs only). Both escapes
 observed 2026-12-03: power + side-key hold and watchdog self-reset (also
 after a panic). Experimental images may be flashed under rule 5.
+Shell over USB (left port): `bin/gemini-sh` from the flashing host
+(Gemini 10.15.20.1, host 10.15.20.2).
 - `kernel/BASE` pins v6.18.58 (`2926d88bb7fc`), same as the Cosmo.
 - Stock source: Planet/Gemian 3.18 BSP, `gemian/gemini-linux-kernel-3.18`
   (`8cfe659`), board = `aeon6797_6m_n_defconfig` + `aeon6797_6m_n.dts`
@@ -75,9 +77,8 @@ Stock capture 2026-12-03 answered most of these (`docs/p0-findings.md`).
 1. ~~Boot handover~~ LK patches `/memory`, `/reserved-memory`, cmdline
    (answered). Still open: whether LK accepts our DTB unchanged in format
    (6.6 port says yes: header v0, Image.gz + appended DTB).
-2. Framebuffer: 1080x2160, stride 4352, 32 bpp (answered). Still open:
-   the scanout base under our DT (stock reserves 0x7dfb0000, its atag says
-   0x5e605000) — read the atag at first boot.
+2. ~~Framebuffer~~ 1080x2160, stride 4352, 32 bpp, base 0x7dfb0000 under
+   our DT (atag read on u1, 2026-12-03).
 3. ~~Power-key reset~~ seen to fire on k1 (2026-12-03): power + side-key
    hold resets the board. `TOP_RST_MISC` 0x02b6 = 0x1201 as left by the
    boot chain; no 6.18 driver may change it without a new check.
