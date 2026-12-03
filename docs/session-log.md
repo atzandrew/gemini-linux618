@@ -171,3 +171,13 @@ boots the same image and resets again until reflashed or held);
 - Pre-flash: MSDC0 register and clock writes, card init (CMD0..CMD6
   bus width / high speed) and GPT reads only. A hang would be a watchdog
   reset. No PMIC, panel or sleep change. e1-boot.img sha256 72b6b61f…
+
+## 2026-12-03 — e1 PASS: eMMC at high speed
+
+- `mmc0: new high speed MMC card`, DF4064 58.2 GiB (10/2017), 8-bit,
+  1.8 V signalling, 52 MHz asked / 48 MHz actual, boot0/boot1/rpmb seen,
+  GPT with 30 partitions (p22 boot, p27 system, p29 userdata, ...).
+- Read 256 MiB from p29 (read only, caches dropped): 43.1 MB/s, same as
+  the 6.6 port's HS52 figure (42 MB/s). The only mtk-msdc errors are the
+  core's SDIO/SD probe commands (cmd 52/8/5/55) before it settles on MMC,
+  as on 6.6.

@@ -29,7 +29,7 @@ k1 boots on the device (6.18.58-gemini, initramfs only). Both escapes
 observed 2026-12-03: power + side-key hold and watchdog self-reset (also
 after a panic). Experimental images may be flashed under rule 5.
 Shell over USB (left port): `bin/gemini-sh` from the flashing host
-(Gemini 10.15.20.1, host 10.15.20.2).
+(Gemini 10.15.20.1, host 10.15.20.2). eMMC works at high speed (e1).
 - `kernel/BASE` pins v6.18.58 (`2926d88bb7fc`), same as the Cosmo.
 - Stock source: Planet/Gemian 3.18 BSP, `gemian/gemini-linux-kernel-3.18`
   (`8cfe659`), board = `aeon6797_6m_n_defconfig` + `aeon6797_6m_n.dts`
