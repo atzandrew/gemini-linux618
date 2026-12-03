@@ -38,7 +38,9 @@ BOOT_PART_SIZE=$((16 * 1024 * 1024))
 #    docs/power-states.md); a halted kernel stops feeding the watchdog,
 #    whose expiry is an external reset that self-boots (AGENTS.md rule 5).
 #  - pstore: ramoops is described in the DTB (stock region 0x44410000).
-CMDLINE="bootopt=64S3,32N2,64N2 log_buf_len=4M maxcpus=8 nokaslr console=tty0 fbcon=rotate:3 fbcon=font:TER16x32 consoleblank=0 clk_ignore_unused pd_ignore_unused regulator_ignore_unused cpuidle.off=1 loglevel=7 panic=0 oops=panic"
+#  - g_ether.*: fixed MACs for the USB bring-up network (as the 6.6 port),
+#    so the host sees the same interface on every boot.
+CMDLINE="bootopt=64S3,32N2,64N2 log_buf_len=4M maxcpus=8 nokaslr console=tty0 fbcon=rotate:3 fbcon=font:TER16x32 consoleblank=0 clk_ignore_unused pd_ignore_unused regulator_ignore_unused cpuidle.off=1 loglevel=7 panic=0 oops=panic g_ether.dev_addr=42:00:15:19:82:01 g_ether.host_addr=42:00:15:19:82:00"
 CMDLINE="$CMDLINE${EXTRA_CMDLINE:+ $EXTRA_CMDLINE}"
 OUTNAME="${OUTNAME:-boot.img}"
 

@@ -128,3 +128,20 @@ boots the same image and resets again until reflashed or held);
   (timeout 31 s) and booted again.
 - **Panic path PASS**: k1-panictest.img (sha256 b903faa6…), sysrq panic
   at ~20 s, `panic=0` halt, watchdog reset ~1 min after boot, self-boot.
+
+## 2026-12-03 — u1: USB device network on the left port
+
+- DTS: T-PHY u2port0 (0x11290800) + SSUSB/MTU3 (MAC 0x11271000, IPPC
+  0x11280700, SPI 127 level-low, clocks SSUSB_SYS/REF/BUS, top mux to
+  univpll3_d2), `dr_mode = "peripheral"`, high-speed: as the 6.6 port.
+- `phy-mtk-tphy.c` delta: `mediatek,force-b-session-valid` forces
+  U2PHYDTM1 VBUSVALID/SESSEND/BVALID/AVALID/IDDIG with device-role values
+  at power-on (6.6 port values; no VBUS sensing into this PHY).
+- cmdline: `g_ether.dev_addr=42:00:15:19:82:01
+  g_ether.host_addr=42:00:15:19:82:00` (6.6 port MACs).
+- init: usb0 10.15.20.1, udhcpd hands the host 10.15.20.2, telnetd and a
+  shell on port 2323 (from astro-linux618).
+- Pre-flash: new USB PHY/SSUSB register writes and clocks only; peripheral
+  role, so no OTG boost on the charger. A bus stall from a missing clock
+  would hang the kernel: watchdog reset (escape 2 observed). No PMIC,
+  panel or sleep change. u1-boot.img sha256 550ea51b…

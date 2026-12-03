@@ -3,7 +3,8 @@
  * Planet Computers Gemini PDA (MediaTek MT6797X).
  *
  * Phase P1 "escape test" board file: CPUs (A53 online only), timer, GIC, clocks,
- * pinctrl, watchdog, UART0 and LK's framebuffer through simple-framebuffer.
+ * pinctrl, watchdog, UART0, LK's framebuffer through simple-framebuffer and
+ * the left USB port as a device (bring-up network).
  * No PMIC, no display pipeline, no panel, no power domains.
  *
  * Values: stock 3.18 live DT and the 6.6 port's board file (gemini-nixos
@@ -14,6 +15,7 @@
 /dts-v1/;
 
 #include "mt6797.dtsi"
+#include <dt-bindings/phy/phy.h>
 
 /*
  * LK's target_fdt_cpus() reads reg and clock-frequency from every CPU node
@@ -164,6 +166,55 @@
 		      <0 0x100a4000 0 0x1000>;
 		interrupts = <GIC_SPI 199 IRQ_TYPE_LEVEL_HIGH>;
 		status = "disabled";
+	};
+
+	/*
+	 * Left USB-C port: SSUSB (MTU3) as a USB 2 device for the bring-up
+	 * network. Values from the 6.6 port (gemini-nixos board file, from
+	 * the vendor DTB usb3@11270000 / usb3_sif@11280000 / usb3_sif2@
+	 * 11290000): MAC at 0x11271000, IPPC at 0x11280700, T-PHY u2 bank at
+	 * 0x11290800, device IRQ SPI 127 level-low. No USB power domain on
+	 * MT6797. Peripheral only: a host role here switched the charger into
+	 * OTG boost on the 6.6 port and blocked charging.
+	 */
+	u3phy: t-phy@11290000 {
+		compatible = "mediatek,generic-tphy-v1";
+		reg = <0 0x11290000 0 0x800>;
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		u2port0: usb-phy@11290800 {
+			reg = <0 0x11290800 0 0x100>;
+			clocks = <&clk26m>;
+			clock-names = "ref";
+			#phy-cells = <1>;
+			/* no VBUS sensing into the PHY: force device role +
+			 * B-session (phy-mtk-tphy.c delta) */
+			mediatek,force-b-session-valid;
+		};
+	};
+
+	ssusb: usb@11271000 {
+		compatible = "mediatek,mtu3";
+		reg = <0 0x11271000 0 0x3000>,
+		      <0 0x11280700 0 0x0100>;
+		reg-names = "mac", "ippc";
+		interrupts = <GIC_SPI 127 IRQ_TYPE_LEVEL_LOW>;
+		/*
+		 * mcu_ck (SSUSB bus clock) is required: without it the first
+		 * SSUSB register access stalls the bus (6.6 port build #40).
+		 * LK leaves the SSUSB clocks off.
+		 */
+		clocks = <&infrasys CLK_INFRA_SSUSB_SYS>,
+			 <&infrasys CLK_INFRA_SSUSB_REF>,
+			 <&infrasys CLK_INFRA_SSUSB_BUS>;
+		clock-names = "sys_ck", "ref_ck", "mcu_ck";
+		assigned-clocks = <&topckgen CLK_TOP_MUX_SSUSB_TOP_SYS>;
+		assigned-clock-parents = <&topckgen CLK_TOP_UNIVPLL3_D2>;
+		phys = <&u2port0 PHY_TYPE_USB2>;
+		dr_mode = "peripheral";
+		maximum-speed = "high-speed";
 	};
 };
 

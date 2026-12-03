@@ -59,6 +59,37 @@ say "LK reserved: $(ls /proc/device-tree/reserved-memory 2>/dev/null | tr '\n' '
 dmesg | grep -iE 'error|fail|unable|deferred' | tail -n 20 > /dev/tty0 2>/dev/null
 dmesg > /dev/pmsg0 2>/dev/null
 
+# Bring-up network over USB (left port): g_ether (CDC ECM) on mtu3. The
+# Gemini is 10.15.20.1; udhcpd hands the host 10.15.20.2 (no router or DNS,
+# so the host keeps its own default route). Cable only, no auth:
+#   telnet 10.15.20.1             interactive shell
+#   socat - TCP:10.15.20.1:2323   one shell per connection (scripted use)
+mkdir -p /dev/pts && mount -t devpts devpts /dev/pts
+mkdir -p /sys/kernel/debug && mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null
+n=0
+while [ ! -e /sys/class/net/usb0 ] && [ $n -lt 20 ]; do feed; sleep 1; n=$((n+1)); done
+if [ -e /sys/class/net/usb0 ]; then
+	ifconfig lo 127.0.0.1 up
+	ifconfig usb0 10.15.20.1 netmask 255.255.255.0 up
+	printf '%s\n' "start 10.15.20.2" "end 10.15.20.2" "interface usb0" \
+		"max_leases 1" "lease_file /tmp/udhcpd.leases" \
+		"option subnet 255.255.255.0" > /tmp/udhcpd.conf
+	touch /tmp/udhcpd.leases
+	udhcpd /tmp/udhcpd.conf && say "udhcpd on usb0"
+	telnetd -l /bin/sh && say "telnetd up: telnet 10.15.20.1"
+	nc -lk -p 2323 -e /bin/sh &
+	say "shell port up: socat - TCP:10.15.20.1:2323"
+else
+	say "no usb0 after 20 s; udc: $(ls /sys/class/udc 2>/dev/null | tr '\n' ' ')"
+fi
+UDC=$(ls /sys/class/udc 2>/dev/null | head -n1)
+n=0
+while [ -n "$UDC" ] && [ "$(cat /sys/class/udc/$UDC/state 2>/dev/null)" != configured ] && [ $n -lt 10 ]; do
+	feed; sleep 1; n=$((n+1))
+done
+say "udc ${UDC:-none}: $( [ -n "$UDC" ] && cat /sys/class/udc/$UDC/state 2>/dev/null)"
+dmesg > /dev/pmsg0 2>/dev/null
+
 if grep -qw gemini.panictest=1 /proc/cmdline; then
 	say "ESCAPE TEST: kernel panic in 20 s - board must reset by watchdog"
 	i=0
