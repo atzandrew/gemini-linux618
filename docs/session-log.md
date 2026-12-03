@@ -157,3 +157,17 @@ boots the same image and resets again until reflashed or held);
   base is confirmed under our DT. simpledrm on minor 0, fb0.
 - LK puts `maxcpus=5` in the cmdline ahead of ours; our later `maxcpus=8`
   wins (cpus online 0-7).
+
+## 2026-12-03 — e1: eMMC baseline (high speed, read-only use)
+
+- DTS: MSDC0 node from the 6.6 port (compatible mt6797 + mt2701 fallback,
+  SPI 79 level-low, hclk msdc50_0_hclk_sel, msdc50_0 mux routed to
+  msdcpll_d2, 8-bit, pins mux-only, `state_uhs` = default), fixed VEMC
+  3.0 V / VIO18 1.8 V rails (on from LK), `max-frequency` 52 MHz, no
+  HS200/HS400 yet. 6.18.58 mtk-sd still polls CKSTB with no timeout
+  (mtk-sd.c:1073): the clock routing is what avoids the 6.6 hang.
+- config: MMC_MTK=y. init prints card name/type, ios clock/timing and
+  the partition count; nothing mounts or writes storage.
+- Pre-flash: MSDC0 register and clock writes, card init (CMD0..CMD6
+  bus width / high speed) and GPT reads only. A hang would be a watchdog
+  reset. No PMIC, panel or sleep change. e1-boot.img sha256 72b6b61f…

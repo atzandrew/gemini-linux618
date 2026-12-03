@@ -4,7 +4,7 @@
  *
  * Phase P1 "escape test" board file: CPUs (A53 online only), timer, GIC, clocks,
  * pinctrl, watchdog, UART0, LK's framebuffer through simple-framebuffer and
- * the left USB port as a device (bring-up network).
+ * the left USB port as a device (bring-up network) and the eMMC.
  * No PMIC, no display pipeline, no panel, no power domains.
  *
  * Values: stock 3.18 live DT and the 6.6 port's board file (gemini-nixos
@@ -216,6 +216,63 @@
 		dr_mode = "peripheral";
 		maximum-speed = "high-speed";
 	};
+
+	/*
+	 * eMMC supplies: MT6351 VEMC (3.0 V) and VIO18 (1.8 V). LK boots from
+	 * the eMMC, so both are on at handover; there is no MT6351 regulator
+	 * driver yet, so they are described as fixed rails that Linux cannot
+	 * switch (the MMC core only needs a voltage range from them).
+	 */
+	vemc_fixed: regulator-vemc {
+		compatible = "regulator-fixed";
+		regulator-name = "vemc";
+		regulator-min-microvolt = <3000000>;
+		regulator-max-microvolt = <3000000>;
+		regulator-always-on;
+		regulator-boot-on;
+	};
+
+	vio18_fixed: regulator-vio18 {
+		compatible = "regulator-fixed";
+		regulator-name = "vio18";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		regulator-always-on;
+		regulator-boot-on;
+	};
+
+	/*
+	 * eMMC on MSDC0 (mainline mt6797.dtsi has no MSDC node). Values from
+	 * the 6.6 port (gemini-nixos board file, from the vendor DTB
+	 * msdc0@11230000), each learned on hardware:
+	 *  - compatible mt2701: its 12-bit divider and PAD_TUNE0 at 0xf0 match
+	 *    the vendor msdc_reg.h; mt6795's layout gave CRC on every command.
+	 *  - SPI 79 level-LOW (sysirq inverts it); level-high was an IRQ storm.
+	 *  - hclk is msdc50_0_hclk_sel, and the msdc50_0 mux is routed to
+	 *    msdcpll_d2: unrouted, mtk-sd's clock-stable poll (no timeout,
+	 *    mtk-sd.c:1073 in v6.18.58) hung the boot.
+	 * Baseline speed: high speed (52 MHz) only. HS200/HS400 come later
+	 * with the 6.6 port's mtk-sd tuning work (stock runs HS400).
+	 */
+	msdc0: mmc@11230000 {
+		compatible = "mediatek,mt6797-mmc", "mediatek,mt2701-mmc";
+		reg = <0 0x11230000 0 0x1000>;
+		interrupts = <GIC_SPI 79 IRQ_TYPE_LEVEL_LOW>;
+		clocks = <&infrasys CLK_INFRA_MSDC0>,
+			 <&topckgen CLK_TOP_MUX_MSDC50_0_HCLK>;
+		clock-names = "source", "hclk";
+		assigned-clocks = <&topckgen CLK_TOP_MUX_MSDC50_0>;
+		assigned-clock-parents = <&topckgen CLK_TOP_MSDCPLL_D2>;
+		pinctrl-names = "default", "state_uhs";
+		pinctrl-0 = <&msdc0_pins_default>;
+		pinctrl-1 = <&msdc0_pins_default>;
+		bus-width = <8>;
+		max-frequency = <52000000>;
+		cap-mmc-highspeed;
+		vmmc-supply = <&vemc_fixed>;
+		vqmmc-supply = <&vio18_fixed>;
+		non-removable;
+	};
 };
 
 /*
@@ -225,4 +282,32 @@
  */
 &uart0 {
 	status = "okay";
+};
+
+/*
+ * MSDC0 pins: mux only. Mainline pinctrl-mt6797 implements no pinconf
+ * (bias, drive): such properties fail and revert the whole state (6.6
+ * port). Pad settings stay as LK left them; LK boots from this eMMC. mtk-sd
+ * requires a "state_uhs" state as well, which reuses this one.
+ */
+&pio {
+	msdc0_pins_default: msdc0-default {
+		pins-cmd-dat {
+			pinmux = <MT6797_GPIO122__FUNC_MSDC0_CMD>,
+				 <MT6797_GPIO114__FUNC_MSDC0_DAT0>,
+				 <MT6797_GPIO115__FUNC_MSDC0_DAT1>,
+				 <MT6797_GPIO116__FUNC_MSDC0_DAT2>,
+				 <MT6797_GPIO117__FUNC_MSDC0_DAT3>,
+				 <MT6797_GPIO118__FUNC_MSDC0_DAT4>,
+				 <MT6797_GPIO119__FUNC_MSDC0_DAT5>,
+				 <MT6797_GPIO120__FUNC_MSDC0_DAT6>,
+				 <MT6797_GPIO121__FUNC_MSDC0_DAT7>;
+		};
+		pins-clk {
+			pinmux = <MT6797_GPIO123__FUNC_MSDC0_CLK>;
+		};
+		pins-rst {
+			pinmux = <MT6797_GPIO125__FUNC_MSDC0_RSTB>;
+		};
+	};
 };
