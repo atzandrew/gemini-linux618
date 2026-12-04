@@ -246,3 +246,35 @@ First step to Wi-Fi (the CONSYS VCN rails come from the MT6351).
   running, tripwire OK.
 - Power + side-key 10 s hold reset the board and it booted back into
   Debian (rule 5 escape still fires with the pwrap driver in).
+
+## 2026-12-03 c1: CONSYS stack builds (Wi-Fi + BT modules)
+
+- Vendor connectivity stack copied from cosmo-linux618 (4.4-era tree, 6.18
+  port) into `kernel/delta/drivers/misc/mediatek-connectivity/`, with an
+  MT6797 platform file (`common/common_main/platform/mt6797.c`) ported from
+  stock 3.18 `common_main/mt6797/mtk_wcn_consys_hw.c` (receipts inline).
+- Changes against the Cosmo tree: platform object mt6797.o; ROMv3 patch
+  names (unit's /vendor/firmware); wlan gen3 built with -DMT6797 and the
+  PDMA HIF (ahb_pdma.o), as stock 4.4 Makefile does for CONFIG_ARCH_MT6797;
+  RTC 32k calls go to the no-op shim (no MT6351 RTC driver; open question).
+- DT: consys@18070000 (SPI 284/285), btif@1100c000 (SPI 130, DMA 116/117),
+  wifi@180f0000 (SPI 283, AP_DMA Wi-Fi channel 0x11000080,
+  hardware-values 0x279 / 0xa2800 / 0xa2800 from stock gen3 config.h:509-511),
+  consys-reserve-memory 2 MB. All IRQs/regs checked against stock mt6797.dtsi.
+- Config: MTK_WCN_CONSYS/GEN3/BT_HCI=m, MFD_SYSCON=y, BT profiles, UHID.
+- Modules have no OF aliases: nothing loads at boot. The rootfs also holds
+  /etc/modprobe.d/gemini618-consys-hold.conf (blacklist) for the first test.
+- Image: c1-boot.img, release 6.18.58-gemini-c1,
+  sha256 b35f9d6ad996bc19e84ed44e40fb805dd1b256827fb4cd2b56a550650dca2162.
+
+Pre-flash check (rule 5, new kernel config):
+- Boot itself: no new built-in driver binds a new node; the 2 MB CONSYS
+  carve-out is the only change at boot. PMIC keys, watchdog, reset path,
+  panel and display untouched. Escapes unchanged (key reset, watchdog).
+- First module load (separate step, by hand, owner present): VCN18/VCN28/
+  VCN33_BT/VCN33_WIFI enable (regulator core), VCN28 ON_CTRL 0x0A0C bit3;
+  VOSEL compared only (written only with consys_vosel_fix=1); TOPRGU
+  SWSYSRST 0x10007018 bit12 with key 0x88; SPM 0x10006000 + CONN MTCMOS
+  0x1000632c; bus protect 0x10001220; sleep mask 0x10001350 bit8; EMI remap
+  0x10001340; CONN AFE 0x180b6000. All polls bounded. No panel bias GPIO,
+  no suspend.

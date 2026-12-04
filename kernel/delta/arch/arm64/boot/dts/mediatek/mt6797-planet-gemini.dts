@@ -155,6 +155,19 @@
 			reg = <0 0x46000000 0 0x400000>;
 			no-map;
 		};
+
+		/*
+		 * CONSYS (Wi-Fi/BT/GPS/FM MCU) shared memory, stock mt6797.dtsi
+		 * consys-reserve-memory. Dynamic: the driver programs the chosen
+		 * base into the CONSYS EMI remap (INFRACFG_AO 0x1340).
+		 */
+		consys_mem: consys-reserve-memory {
+			compatible = "mediatek,consys-reserve-memory";
+			no-map;
+			size = <0 0x200000>;
+			alignment = <0 0x200000>;
+			alloc-ranges = <0 0x40000000 0 0x80000000>;
+		};
 	};
 
 	/*
@@ -262,6 +275,67 @@
 				};
 			};
 		};
+	};
+
+	/*
+	 * CONSYS: on-die Wi-Fi/BT/GPS/FM (chip 0x0279, MT6631 RF), stock
+	 * mt6797.dtsi consys@18070000. reg in stock order: CONN_MCU_CONFIG,
+	 * TOP_RGU (SWSYSRST 0x18), TOPCKGEN + INFRACFG_AO window (the stock
+	 * offsets 0x1220.. are relative to 0x10000000), SPM. The driver maps
+	 * these without claiming them (clk, watchdog and syscon own them) and
+	 * switches the CONN MTCMOS itself (stock clk-mt6797-pg.c sequence).
+	 * Supplies: the MT6351 VCN LDOs at the stock voltages (checked, not
+	 * set, by the driver). No GPS LNA pin states: the unit's WMT_SOC.cfg
+	 * has wmt_gps_lna_enable=0.
+	 */
+	consys: consys@18070000 {
+		compatible = "mediatek,mt6797-consys";
+		reg = <0 0x18070000 0 0x200>,
+		      <0 0x10007000 0 0x100>,
+		      <0 0x10000000 0 0x2000>,
+		      <0 0x10006000 0 0x1000>;
+		interrupts = <GIC_SPI 284 IRQ_TYPE_LEVEL_LOW>,	/* BGF_EINT */
+			     <GIC_SPI 285 IRQ_TYPE_LEVEL_LOW>;	/* WDT_EINT */
+		memory-region = <&consys_mem>;
+		mediatek,infracfg = <&infrasys>;
+		vcn18-supply = <&mt6351_vcn18_reg>;
+		vcn28-supply = <&mt6351_vcn28_reg>;
+		vcn33_bt-supply = <&mt6351_vcn33_bt_reg>;
+		vcn33_wifi-supply = <&mt6351_vcn33_wifi_reg>;
+	};
+
+	/* AP <-> CONSYS MCU transport, stock btif@1100c000 + its DMA channels */
+	btif@1100c000 {
+		compatible = "mediatek,btif";
+		reg = <0 0x1100c000 0 0x1000>,	/* BTIF */
+		      <0 0x11000a00 0 0x80>,	/* TX DMA */
+		      <0 0x11000a80 0 0x80>;	/* RX DMA */
+		interrupts = <GIC_SPI 130 IRQ_TYPE_LEVEL_LOW>,
+			     <GIC_SPI 116 IRQ_TYPE_LEVEL_LOW>,
+			     <GIC_SPI 117 IRQ_TYPE_LEVEL_LOW>;
+		clocks = <&infrasys CLK_INFRA_BTIF>,
+			 <&infrasys CLK_INFRA_AP_DMA>;
+		clock-names = "btifc", "apdmac";
+	};
+
+	/*
+	 * CONSYS Wi-Fi data path, stock wifi@180f0000 (SPI 283) + the AP_DMA
+	 * Wi-Fi channel (stock 3.18 hif_pdma.h). hardware-values: HW code,
+	 * FW load and start address; stock 3.18 gen3 config.h:509-511 builds
+	 * MT6797 with load = start = 0x000a2800.
+	 */
+	wifi@180f0000 {
+		compatible = "mediatek,wifi";
+		reg = <0 0x180f0000 0 0x1100>,	/* WIFI-HIF */
+		      <0 0x11000080 0 0x80>,	/* AP_DMA Wi-Fi channel */
+		      <0 0x10001000 0 0x1000>,	/* INFRACFG_AO */
+		      <0 0x180e0000 0 0x70>;	/* CONN remap config */
+		interrupts = <GIC_SPI 283 IRQ_TYPE_LEVEL_LOW>;
+		clocks = <&infrasys CLK_INFRA_AP_DMA>;
+		clock-names = "wifi-dma";
+		hardware-values = <0x00000279>,
+				  <0x000a2800>,
+				  <0x000a2800>;
 	};
 
 	vemc_fixed: regulator-vemc {
