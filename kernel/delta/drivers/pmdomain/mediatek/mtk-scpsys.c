@@ -10,6 +10,7 @@
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/pm_domain.h>
+#include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
 #include <linux/soc/mediatek/infracfg.h>
 
@@ -25,6 +26,9 @@
 
 #define MTK_SCPD_ACTIVE_WAKEUP		BIT(0)
 #define MTK_SCPD_FWAIT_SRAM		BIT(1)
+/* [port 6.18 Gemini] off at probe, MT6797 GPU sequence (mt6797_mfg_*) */
+#define MTK_SCPD_KEEP_DEFAULT_OFF	BIT(2)
+#define MTK_SCPD_MT6797_MFG		BIT(3)
 #define MTK_SCPD_CAPS(_scpd, _x)	((_scpd)->data->caps & (_x))
 
 #define SPM_VDE_PWR_CON			0x0210
@@ -153,6 +157,8 @@ struct scp {
 	struct regmap *infracfg;
 	struct scp_ctrl_reg ctrl_reg;
 	bool bus_prot_reg_update;
+	void __iomem *mfgcfg;	/* [port 6.18 Gemini] MT6797 MFGCFG, optional */
+	bool mt6797_gpu_ldo_init;
 };
 
 struct scp_subdomain {
@@ -411,6 +417,209 @@ out:
 	return ret;
 }
 
+/*
+ * [port 6.18 Gemini] MT6797 GPU power (Mali-T880).
+ *
+ * One genpd "mfg" = MFG plus the four shader-core MTCMOS domains, child of
+ * mfg_async; panfrost attaches one power domain. The MTCMOS sequences are
+ * stock 3.18 clk-mt6797-pg.c spm_mtcmos_ctrl_mfg / _mfg_core0..3: MFG's
+ * SRAM_PDN/ACK live in MFG_SRAM_CON (0x33c [1:0] / [17:16]); each core's
+ * SRAM_PDN is bit 8 of its PWR_CON with the ACK in MFG_SRAM_CON bit 20+n.
+ * Carried from gemini-nixos d2f4783 (6.6, on glass).
+ *
+ * Around them, what stock's Mali platform code does on every GPU power-on
+ * and power-off (mali-r12p1 platform/mt6797/mtk_config_platform.c
+ * mtk_pm_callback_power_on/off, :281-404, and its init :709-714), which the
+ * 6.6 port ran from a boot script:
+ *  - GPU SRAM LDO (infracfg_ao 0xfbc = 0x1ff on, 0 off). Its voltage
+ *    config 0xfd8/0xfe4/0xfc0-0xfc8 is written once, before the first
+ *    power-on. With the LDO off the first job faults
+ *    (GPU_SHAREABILITY_FAULT, gemini-nixos 2026-08-31).
+ *  - MFG bus protection (INFRA_TOPAXI_PROTECTEN bit 21, stock
+ *    MFG_PROT_MASK, clk-mt6797-pg.c:195) released after power-on, set
+ *    before power-off.
+ *  - MFGCFG: BG3D clock gate (CG_CLR/CG_SET bit 0), timing register 0x1c
+ *    |= async_value (0xa: stock uses 0xa when the table's top OPP is
+ *    >= 780 MHz, this unit's table tops at 900, :684), PMU enable
+ *    0x3e0-0x3f0 = ~0. MFG power-off clears these, so they are rewritten
+ *    on every power-on.
+ * VGPU (RT5735) is not switched here: the rail is always-on in the DT.
+ */
+#define MT6797_POWERON_CONFIG_EN	0x000
+#define MT6797_MFG_PWR_CON		0x338
+#define MT6797_MFG_SRAM_CON		0x33c
+#define MT6797_MFG_CORE_PWR_CON(n)	(0x340 + 4 * (n))
+#define MT6797_MFG_STA			BIT(12)
+#define MT6797_MFG_CORE_STA(n)		BIT(11 - (n))
+#define MT6797_MFG_SRAM_PDN		GENMASK(1, 0)
+#define MT6797_MFG_SRAM_ACK		GENMASK(17, 16)
+#define MT6797_MFG_CORE_SRAM_PDN	BIT(8)
+#define MT6797_MFG_CORE_SRAM_ACK(n)	BIT(20 + (n))
+#define MT6797_MFG_PROT_MASK		BIT(21)
+#define MT6797_GPU_LDO_EN		0xfbc
+#define MT6797_MFGCFG_CG_SET		0x004
+#define MT6797_MFGCFG_CG_CLR		0x008
+#define MT6797_MFGCFG_BG3D		BIT(0)
+#define MT6797_MFGCFG_TIMING		0x01c
+#define MT6797_MFGCFG_ASYNC_VALUE	0xa
+#define MT6797_MFGCFG_PMU_EN(n)		(0x3e0 + 4 * (n))
+
+static void mt6797_rmw(struct scp *scp, int offs, u32 clr, u32 set)
+{
+	u32 val = readl(scp->base + offs);
+
+	writel((val & ~clr) | set, scp->base + offs);
+}
+
+static int mt6797_wait_sta(struct scp *scp, u32 mask, bool on)
+{
+	u32 a, b;
+
+	return readl_poll_timeout(scp->base + scp->ctrl_reg.pwr_sta_offs, a,
+			((a & mask) != 0) == on &&
+			((b = readl(scp->base + scp->ctrl_reg.pwr_sta2nd_offs)),
+			 ((b & mask) != 0) == on),
+			MTK_POLL_DELAY_US, MTK_POLL_TIMEOUT);
+}
+
+static int mt6797_wait_sram(struct scp *scp, u32 mask, bool set)
+{
+	u32 v;
+
+	return readl_poll_timeout(scp->base + MT6797_MFG_SRAM_CON, v,
+			set ? (v & mask) == mask : !(v & mask),
+			MTK_POLL_DELAY_US, MTK_POLL_TIMEOUT);
+}
+
+static void mt6797_gpu_ldo(struct scp *scp, bool on)
+{
+	if (on && !scp->mt6797_gpu_ldo_init) {
+		/* stock mtk_config_platform.c:709-714 */
+		regmap_write(scp->infracfg, 0xfd8, 0x88888888);
+		regmap_write(scp->infracfg, 0xfe4, 0x00000008);
+		regmap_write(scp->infracfg, 0xfc0, 0x0f0f0f0f);
+		regmap_write(scp->infracfg, 0xfc4, 0x0f0f0f0f);
+		regmap_write(scp->infracfg, 0xfc8, 0x0000000f);
+		scp->mt6797_gpu_ldo_init = true;
+	}
+	regmap_write(scp->infracfg, MT6797_GPU_LDO_EN, on ? 0x1ff : 0);
+}
+
+static int mt6797_mfg_power_off(struct generic_pm_domain *genpd)
+{
+	struct scp_domain *scpd = container_of(genpd, struct scp_domain, genpd);
+	struct scp *scp = scpd->scp;
+	int n, ret;
+
+	ret = mtk_infracfg_set_bus_protection(scp->infracfg,
+					      MT6797_MFG_PROT_MASK, true);
+	if (ret)
+		goto err;
+
+	writel(MT6797_MFGCFG_BG3D, scp->mfgcfg + MT6797_MFGCFG_CG_SET);
+
+	writel((0xb16 << 16) | 1, scp->base + MT6797_POWERON_CONFIG_EN);
+
+	for (n = 3; n >= 0; n--) {
+		int c = MT6797_MFG_CORE_PWR_CON(n);
+
+		mt6797_rmw(scp, c, 0, MT6797_MFG_CORE_SRAM_PDN);
+		ret = mt6797_wait_sram(scp, MT6797_MFG_CORE_SRAM_ACK(n), true);
+		if (ret)
+			goto err;
+		mt6797_rmw(scp, c, 0, PWR_CLK_DIS_BIT);
+		mt6797_rmw(scp, c, 0, PWR_ISO_BIT);
+		mt6797_rmw(scp, c, PWR_RST_B_BIT, 0);
+		mt6797_rmw(scp, c, PWR_ON_BIT, 0);
+		mt6797_rmw(scp, c, PWR_ON_2ND_BIT, 0);
+		ret = mt6797_wait_sta(scp, MT6797_MFG_CORE_STA(n), false);
+		if (ret)
+			goto err;
+	}
+
+	mt6797_rmw(scp, MT6797_MFG_SRAM_CON, 0, MT6797_MFG_SRAM_PDN);
+	ret = mt6797_wait_sram(scp, MT6797_MFG_SRAM_ACK, true);
+	if (ret)
+		goto err;
+	mt6797_rmw(scp, MT6797_MFG_PWR_CON, 0, PWR_ISO_BIT);
+	mt6797_rmw(scp, MT6797_MFG_PWR_CON, 0, PWR_CLK_DIS_BIT);
+	mt6797_rmw(scp, MT6797_MFG_PWR_CON, PWR_RST_B_BIT, 0);
+	mt6797_rmw(scp, MT6797_MFG_PWR_CON, PWR_ON_BIT, 0);
+	mt6797_rmw(scp, MT6797_MFG_PWR_CON, PWR_ON_2ND_BIT, 0);
+	ret = mt6797_wait_sta(scp, MT6797_MFG_STA, false);
+	if (ret)
+		goto err;
+
+	mt6797_gpu_ldo(scp, false);
+
+	return 0;
+
+err:
+	dev_err(scp->dev, "Failed to power off domain %s\n", genpd->name);
+	return ret;
+}
+
+static int mt6797_mfg_power_on(struct generic_pm_domain *genpd)
+{
+	struct scp_domain *scpd = container_of(genpd, struct scp_domain, genpd);
+	struct scp *scp = scpd->scp;
+	int n, ret;
+
+	mt6797_gpu_ldo(scp, true);
+
+	writel((0xb16 << 16) | 1, scp->base + MT6797_POWERON_CONFIG_EN);
+
+	mt6797_rmw(scp, MT6797_MFG_PWR_CON, 0, PWR_ON_BIT);
+	mt6797_rmw(scp, MT6797_MFG_PWR_CON, 0, PWR_ON_2ND_BIT);
+	ret = mt6797_wait_sta(scp, MT6797_MFG_STA, true);
+	if (ret)
+		goto err;
+	mt6797_rmw(scp, MT6797_MFG_PWR_CON, PWR_CLK_DIS_BIT, 0);
+	mt6797_rmw(scp, MT6797_MFG_PWR_CON, PWR_ISO_BIT, 0);
+	mt6797_rmw(scp, MT6797_MFG_PWR_CON, 0, PWR_RST_B_BIT);
+	mt6797_rmw(scp, MT6797_MFG_SRAM_CON, MT6797_MFG_SRAM_PDN, 0);
+	ret = mt6797_wait_sram(scp, MT6797_MFG_SRAM_ACK, false);
+	if (ret)
+		goto err;
+
+	for (n = 0; n < 4; n++) {
+		int c = MT6797_MFG_CORE_PWR_CON(n);
+
+		mt6797_rmw(scp, c, 0, PWR_ON_BIT);
+		mt6797_rmw(scp, c, 0, PWR_ON_2ND_BIT);
+		ret = mt6797_wait_sta(scp, MT6797_MFG_CORE_STA(n), true);
+		if (ret)
+			goto err;
+		mt6797_rmw(scp, c, 0, PWR_RST_B_BIT);
+		mt6797_rmw(scp, c, PWR_ISO_BIT, 0);
+		mt6797_rmw(scp, c, PWR_CLK_DIS_BIT, 0);
+		mt6797_rmw(scp, c, MT6797_MFG_CORE_SRAM_PDN, 0);
+		ret = mt6797_wait_sram(scp, MT6797_MFG_CORE_SRAM_ACK(n), false);
+		if (ret)
+			goto err;
+	}
+
+	writel(MT6797_MFGCFG_BG3D, scp->mfgcfg + MT6797_MFGCFG_CG_CLR);
+
+	/* stock: udelay(100), then release MFG PROT */
+	udelay(100);
+	ret = mtk_infracfg_clear_bus_protection(scp->infracfg,
+						MT6797_MFG_PROT_MASK, true);
+	if (ret)
+		goto err;
+
+	writel(readl(scp->mfgcfg + MT6797_MFGCFG_TIMING) |
+	       MT6797_MFGCFG_ASYNC_VALUE, scp->mfgcfg + MT6797_MFGCFG_TIMING);
+	for (n = 0; n < 5; n++)
+		writel(0xffffffff, scp->mfgcfg + MT6797_MFGCFG_PMU_EN(n));
+
+	return 0;
+
+err:
+	dev_err(scp->dev, "Failed to power on domain %s\n", genpd->name);
+	return ret;
+}
+
 static void init_clks(struct platform_device *pdev, struct clk **clk)
 {
 	int i;
@@ -443,6 +652,16 @@ static struct scp *init_scp(struct platform_device *pdev,
 	scp->base = devm_platform_ioremap_resource(pdev, 0);
 	if (IS_ERR(scp->base))
 		return ERR_CAST(scp->base);
+
+	/*
+	 * [port 6.18 Gemini] optional 2nd window: MT6797 MFGCFG (0x13000000),
+	 * needed by the "mfg" domain (mt6797_mfg_power_on()).
+	 */
+	if (platform_get_resource(pdev, IORESOURCE_MEM, 1)) {
+		scp->mfgcfg = devm_platform_ioremap_resource(pdev, 1);
+		if (IS_ERR(scp->mfgcfg))
+			return ERR_CAST(scp->mfgcfg);
+	}
 
 	scp->domains = devm_kcalloc(&pdev->dev,
 				num, sizeof(*scp->domains), GFP_KERNEL);
@@ -519,6 +738,18 @@ static struct scp *init_scp(struct platform_device *pdev,
 		genpd->name = data->name;
 		genpd->power_off = scpsys_power_off;
 		genpd->power_on = scpsys_power_on;
+		if (MTK_SCPD_CAPS(scpd, MTK_SCPD_MT6797_MFG)) {
+			/* [port 6.18 Gemini] needs MFGCFG; else no domain */
+			if (!scp->mfgcfg) {
+				dev_warn(&pdev->dev, "%s: no MFGCFG window\n",
+					 data->name);
+				pd_data->domains[i] = NULL;
+				scpd->data = NULL;
+				continue;
+			}
+			genpd->power_off = mt6797_mfg_power_off;
+			genpd->power_on = mt6797_mfg_power_on;
+		}
 		if (MTK_SCPD_CAPS(scpd, MTK_SCPD_ACTIVE_WAKEUP))
 			genpd->flags |= GENPD_FLAG_ACTIVE_WAKEUP;
 	}
@@ -546,7 +777,14 @@ static void mtk_register_power_domains(struct platform_device *pdev,
 		 * software.  The unused domains will be switched off during
 		 * late_init time.
 		 */
-		on = !WARN_ON(genpd->power_on(genpd) < 0);
+		/*
+		 * [port 6.18 Gemini] KEEP_DEFAULT_OFF: the MT6797 GPU domains
+		 * need the VGPU rail, whose regulator may probe later.
+		 */
+		if (MTK_SCPD_CAPS(scpd, MTK_SCPD_KEEP_DEFAULT_OFF))
+			on = false;
+		else
+			on = !WARN_ON(genpd->power_on(genpd) < 0);
 
 		pm_genpd_init(genpd, NULL, !on);
 	}
@@ -818,6 +1056,18 @@ static const struct scp_domain_data scp_domain_data_mt6797[] = {
 		.sram_pdn_ack_bits = 0,
 		.clk_id = {CLK_MFG},
 	},
+	/*
+	 * [port 6.18 Gemini] MFG + MFG_CORE0-3 as one domain, the Mali node's
+	 * (mt6797_mfg_power_on()). Child of MFG_ASYNC. MFG_CORE0-3 (7..10)
+	 * stay empty slots.
+	 */
+	[MT6797_POWER_DOMAIN_MFG] = {
+		.name = "mfg",
+		.sta_mask = MT6797_MFG_STA,
+		.ctl_offs = MT6797_MFG_PWR_CON,
+		.clk_id = {CLK_NONE},
+		.caps = MTK_SCPD_KEEP_DEFAULT_OFF | MTK_SCPD_MT6797_MFG,
+	},
 	[MT6797_POWER_DOMAIN_MJC] = {
 		.name = "mjc",
 		.sta_mask = BIT(20),
@@ -836,6 +1086,7 @@ static const struct scp_subdomain scp_subdomain_mt6797[] = {
 	{MT6797_POWER_DOMAIN_MM, MT6797_POWER_DOMAIN_ISP},
 	{MT6797_POWER_DOMAIN_MM, MT6797_POWER_DOMAIN_VENC},
 	{MT6797_POWER_DOMAIN_MM, MT6797_POWER_DOMAIN_MJC},
+	{MT6797_POWER_DOMAIN_MFG_ASYNC, MT6797_POWER_DOMAIN_MFG},
 };
 
 /*

@@ -591,3 +591,79 @@
 		>;
 	};
 };
+
+/*
+ * [G1] GPU power controller window: scpsys also maps MFGCFG (0x13000000,
+ * stock g3d_config) for the "mfg" domain's stock power-on writes (BG3D
+ * gate, timing, PMU enable; mtk-scpsys.c mt6797_mfg_power_on()).
+ */
+&scpsys {
+	reg = <0 0x10006000 0 0x1000>,
+	      <0 0x13000000 0 0x1000>;
+};
+
+/*
+ * [G1] i2c7 (0x11010000, SDA GPIO154 / SCL GPIO153, stock "gpupm" bus,
+ * mt6797.dtsi stock :2550-2573): the Richtek RT5735 VGPU buck at 0x1c
+ * (stock VGPU_SET_BY_EXTIC, mt_gpufreq.c:111). 400 kHz as the 6.6 port.
+ */
+&i2c7 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c7_pins_a>;
+	clock-frequency = <400000>;
+	status = "okay";
+
+	/*
+	 * PROGVSEL0 (0x11) is the live register; the preloader leaves it at
+	 * 0x10 (700 mV) with EN clear (6.6 port, 2026-10-12). G1 pins the
+	 * rail at 975 mV: stock's voltage for its 520 MHz OPP (efuse type 12,
+	 * opp_plus_tbl_e1_1, mt_gpufreq.c:317), on the RT5735's 6.25 mV grid,
+	 * for the 500.5 MHz the boot chain leaves on MFGPLL. Always on, as
+	 * the 6.6 port: the scpsys "mfg" domain needs it before its MTCMOS
+	 * steps. No ramp-delay: TIME (0x13) keeps the boot value; stock
+	 * waits 350 us after a raise (mt_gpufreq.c:224).
+	 */
+	vgpu: regulator@1c {
+		compatible = "richtek,rt5735";
+		reg = <0x1c>;
+		regulator-name = "vgpu";
+		regulator-min-microvolt = <975000>;
+		regulator-max-microvolt = <975000>;
+		regulator-always-on;
+		regulator-settling-time-up-us = <350>;
+	};
+};
+
+/ {
+	/*
+	 * [G1] one OPP: the MFGPLL rate the boot chain leaves (500.5 MHz)
+	 * at stock's 520 MHz voltage. The full stock table and MFG clock
+	 * switching are G2.
+	 */
+	gpu_opp_table: opp-table-gpu {
+		compatible = "operating-points-v2";
+
+		opp-500500000 {
+			opp-hz = /bits/ 64 <500500000>;
+			opp-microvolt = <975000>;
+		};
+	};
+
+	/*
+	 * [G1] Mali-T880 MP4 (stock mt6797.dtsi:3049; GPU_ID 0x08801008 on
+	 * the 6.6 port). IRQs as stock (job 264, mmu 263, gpu 262). Power:
+	 * scpsys "mfg" (MFG + cores, child of mfg_async); clock = mfg_sel.
+	 */
+	gpu: gpu@13040000 {
+		compatible = "arm,mali-t880", "arm,mali-midgard";
+		reg = <0 0x13040000 0 0x4000>;
+		interrupts = <GIC_SPI 264 IRQ_TYPE_LEVEL_LOW>,
+			     <GIC_SPI 263 IRQ_TYPE_LEVEL_LOW>,
+			     <GIC_SPI 262 IRQ_TYPE_LEVEL_LOW>;
+		interrupt-names = "job", "mmu", "gpu";
+		clocks = <&topckgen CLK_TOP_MUX_MFG>;
+		mali-supply = <&vgpu>;
+		operating-points-v2 = <&gpu_opp_table>;
+		power-domains = <&scpsys MT6797_POWER_DOMAIN_MFG>;
+	};
+};

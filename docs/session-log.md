@@ -597,3 +597,40 @@ Pre-flash check (eMMC = root disk; DT + driver, no config change):
 - h3 (7bc27df): PASS. Boot log: 0 "mt6797 bus error", 0
   msdc_track_cmd_data, 0 mmc/blk/ext4 errors (was 21); mmc0 HS400;
   emmc-check.sh 1024 3 PASS, 0 retunes in the run.
+
+## 2026-12-04 g1: GPU first light (Mali-T880, panfrost), built
+
+Stock receipts (gemini-linux-kernel-3.18): Mali node mt6797.dtsi:3049;
+gpufreq base/power/mt6797/mt_gpufreq.c; this unit's efuse (stock 3.18
+dmesg): function code 1 = 0x4 -> table type 12, opp_plus_tbl_e1_1 (:317)
+900/1.1545, 780/1.1032, 610/1.0134, 520/0.975, 442.5/0.9365, 365/0.9108,
+238/0.8467 MHz/V; stock boots the GPU at 520 MHz / 1.000 V. VGPU = Richtek
+RT5735 on i2c7 0x1c (VGPU_SET_BY_EXTIC, :111; rt5735.[ch]). Per-power-on
+writes: mali-r12p1 platform/mt6797/mtk_config_platform.c :281-404, :709-714.
+The 6.6 port (gemini-nixos 7a4024b, d2f4783, ac9ffa8) ran the GPU on glass.
+
+- fan53555: RT5735 support (6.6 delta on the 6.18 file): VSEL0 0x11 live,
+  600 mV + 6.25 mV, 7 bits, EN bit 7.
+- mtk-scpsys: "mfg" domain (MFG + CORE0-3, stock MTCMOS sequences, child
+  of mfg_async), off at probe. Its power-on also does stock's per-power-on
+  work, which the 6.6 port ran from a boot script: GPU SRAM LDO
+  (infracfg 0xfbc 0x1ff; voltage config 0xfd8/0xfe4/0xfc0-0xfc8 once),
+  MFG bus protection bit 21 released, MFGCFG BG3D gate, timing 0x1c |= 0xa,
+  PMU 0x3e0-0x3f0. Power-off reverses (protection set, gate closed, cores
+  then MFG off, LDO 0).
+- DT: scpsys gets the MFGCFG window; i2c7 on with vgpu (min = max 975 mV);
+  GPU node with one OPP, 500.5 MHz (MFGPLL as the boot chain leaves it) at
+  975 mV (stock's 520 MHz voltage). MFG clock switching + full table = G2.
+- Config: REGULATOR_FAN53555=y, DRM_PANFROST=m.
+
+Pre-flash check (new config + a voltage rail; rule 5):
+- Voltage: RT5735 VGPU enabled at probe at 975 mV, inside stock's range
+  (0.8467-1.1545 V), below stock's 1.000 V boot value. Only that rail.
+- New register writes, only when panfrost binds the GPU: SPM 0x338-0x34c
+  (MFG MTCMOS), infracfg 0xfbc-0xfe4 (GPU SRAM LDO) and 0x220 bit 21,
+  MFGCFG 0x4/0x8/0x1c/0x3e0-0x3f0. All are stock's values.
+- No PMIC (MT6351), watchdog, reset, key, display or panel change.
+- First boot with panfrost blacklisted (device /etc/modprobe.d, removed
+  after): check the rail, then modprobe panfrost by hand.
+- Way back: h3-boot.img. Pass: vgpu 975 mV enabled; panfrost probes
+  (GPU_ID 0x0880...), no GPU fault; an EGL/GLES render on the render node.
