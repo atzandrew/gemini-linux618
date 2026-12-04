@@ -25,16 +25,29 @@ as the Cosmo did. The 6.6 port's findings remain the reference.
 
 ## Status (2026-12-03)
 
-k1 boots on the device (6.18.58-gemini, initramfs only). Both escapes
-observed 2026-12-03: power + side-key hold and watchdog self-reset (also
-after a panic). Experimental images may be flashed under rule 5.
-Shell over USB (left port): `bin/gemini-sh` from the flashing host
-(Gemini 10.15.20.1, host 10.15.20.2). eMMC works at high speed (e1). Debian trixie boots from userdata (r1, gemini-debian DEVICE=gemini618).
+Working on glass (each step in docs/session-log.md): LK boot with
+simpledrm console (k1), both escapes seen (key reset, watchdog), USB
+network shell (u1), eMMC at high speed (e1), Debian trixie root on
+userdata (r1, gemini-debian DEVICE=gemini618), built-in keyboard (kb1),
+PMIC wrapper + MT6351 CONSYS VCN regulators read-only (w1).
 - `kernel/BASE` pins v6.18.58 (`2926d88bb7fc`), same as the Cosmo.
 - Stock source: Planet/Gemian 3.18 BSP, `gemian/gemini-linux-kernel-3.18`
   (`8cfe659`), board = `aeon6797_6m_n_defconfig` + `aeon6797_6m_n.dts`
   + `mt6797.dtsi` + `aeon_gpio.dtsi`. Partial clone on the build host:
   `~/Build/ref/gemini-linux-kernel-3.18` (read with `git show HEAD:path`).
+
+## Plan (order)
+
+1. W2 Wi-Fi: cosmo-linux618's 6.18 vendor connectivity stack (already
+   knows chip 0x0279) + an MT6797 platform file from stock 3.18
+   (`common_main/mt6797/mtk_wcn_consys_hw.c`); MT6755 (same MT6351 PMIC)
+   from the stock 4.4 tree as the structural template.
+2. I1 IOMMU, early and complete, before any display, video or camera
+   work so none of it is redone: M4U (stock 0x10205000, SPI 156; mainline
+   relatives mt6795-m4u / mt8173-m4u), SMI common + larbs, mmsys clocks,
+   scpsys MM power domain (must not drop LK's display domain).
+3. Then: eMMC HS200/HS400, GPU (panfrost, Mali-T880), display, sleep
+   (panel-off + bias_check first, rule 4), audio, BT.
 
 ## Rules (inherited from cosmo-linux618 and gemini-nixos)
 
