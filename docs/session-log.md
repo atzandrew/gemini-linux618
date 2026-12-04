@@ -681,3 +681,33 @@ Pre-flash check (voltage range change; clock driver change):
   - simple_ondemand: 238 MHz idle, 610 MHz under gltri bursts, back to
     238 MHz after; 76 transitions, 0 panfrost faults/timeouts, 0 power
     domain errors.
+
+## 2026-12-04 d1: display driver geminipda-drm (6.6 port carried), built
+
+- kernel/delta/drivers/gpu/drm/tiny/geminipda-drm.c from gemini-nixos
+  (6490f26, on glass on 6.6) with 6.18 API changes only: hrtimer_setup(),
+  drm_fb_blit() conversion state, inline plane atomic_check, fixed
+  XRGB8888 format list, DRM fbdev emulation (drm_client_setup) as the
+  text console (no geminipda-fb, so no lastclose handback), aperture
+  handover from simpledrm, void remove(). Kconfig/Makefile delta,
+  CONFIG_DRM_GEMINIPDA=m.
+- DT: RDMA0 window + IRQ (stock dispsys 0x1400f000 / SPI 217,
+  mt6797.dtsi:3103/3131), "planet,geminipda-drm" node with power-domain
+  MM, mediatek,rdma and mediatek,ovl (= the I2a ovl0 node). No
+  mediatek,dsi / lcd-bias / enp / enn: panel-pm is inert.
+
+Pre-flash check (display path; rule 4/5):
+- No panel write of any kind: no DSI, DCS, init table, bias I2C or
+  bias GPIO. panel-pm returns at "no mediatek,dsi in DT".
+- Display-engine writes, all from the 6.6 driver on glass: RDMA0
+  INT_ENABLE (own frame-done bit) / INT_STATUS (clear); OVL0 SRC_CON bit 3
+  (LK's transparent layer 3 off, only if it points into LK vram and
+  sampled rows are transparent) and bit 0 (layer 0 off while the CRTC is
+  off, on again before it is shown). OVL0 layer addresses untouched
+  (still LK's buffer through the I2a 1:1 map).
+- Scanout content: commits copy into LK's buffer (simpledrm did the same).
+- First boot with geminipda_drm blacklisted (device /etc/modprobe.d,
+  removed after); modprobe by hand with the owner watching the glass.
+- Way back: g2-boot.img. Pass: driver takes over from simpledrm, console
+  (fbcon) still on glass and rotated, hardware vblank ~59 Hz, layer 3 off
+  without a visible change, kmscube on glass (warned first), 0 faults.

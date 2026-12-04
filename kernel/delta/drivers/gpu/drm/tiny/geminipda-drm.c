@@ -1,0 +1,1993 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * geminipda-drm - expose the Gemini PDA's bootloader framebuffer as DRM/KMS
+ *
+ * [port 6.18, 2026-12-04] Carried from gemini-nixos (6.6, on glass,
+ * last change 6490f26) with 6.18 API changes only: hrtimer_setup(),
+ * drm_fb_blit() conversion state, inline plane atomic_check, fixed
+ * XRGB8888 format list, DRM fbdev emulation (drm_client_setup) as the text
+ * console in place of geminipda-fb (so no lastclose handback), aperture
+ * handover from simpledrm, void remove(). panel-pm stays inert: this
+ * port's DT gives no mediatek,dsi / lcd-bias / enp / enn links.
+ * (The panel is the Solomon SSD2092; "NT36672" below is the 6.6 text.)
+ *
+ * The LK (Little Kernel) bootloader initialises the NT36672 FHD DSI panel
+ * and leaves a framebuffer in DRAM, announced via /chosen atag,videolfb
+ * (see geminipda-fb.c for the full atag description).  That buffer is a
+ * plain 1080x2160 portrait surface with a 1088-pixel (4352-byte) row
+ * pitch, scanned out by the MediaTek OVL.  Until now the only userspace
+ * access was the fbdev/dma-buf device (/dev/gemfb) that gemwl composites
+ * into.
+ *
+ * This driver instead presents the same memory as a normal KMS device:
+ * /dev/dri/card0 with one CRTC, one primary plane and one DSI connector.
+ * That makes the display stack standard, so ordinary Wayland compositors
+ * (GNOME Shell/mutter, KWin, …) can drive it without a bespoke
+ * framebuffer client.  Modelled on drivers/gpu/drm/tiny/simpledrm.c.
+ *
+ * Design notes / receipts:
+ *
+ *  - The panel is physically mounted so that a landscape desktop must be
+ *    rendered rotated 90 degrees into this portrait buffer.  Rather than
+ *    rotate in the kernel, the driver advertises the standard DRM
+ *    "panel orientation" connector property (default Left Side Up = 90,
+ *    module parameter panel_orientation).  Mutter's native backend maps
+ *    LEFT_UP -> MTK_MONITOR_TRANSFORM_90 and, because our CRTC advertises
+ *    no hardware rotation, renders the rotated scene itself — the same
+ *    transform gemwl applies with -t 90 today.  Receipts:
+ *    mutter-50.4 src/backends/native/meta-kms-connector.c
+ *    set_panel_orientation() and meta-renderer-native.c
+ *    calculate_view_transform().
+ *
+ *  - The connector is DRM_MODE_CONNECTOR_DSI so that mutter treats it as
+ *    a built-in panel (meta_output_info_is_builtin(), mutter
+ *    src/backends/meta-output.c).
+ *
+ *  - The plane is a shadow plane (DRM_GEM_SHADOW_PLANE_HELPER_FUNCS):
+ *    the compositor renders into its own GEM buffer and this driver
+ *    blits that into the fixed scanout memory on every atomic update,
+ *    exactly like simpledrm.
+ *
+ *  - The alpha byte is made opaque by the blit itself.  LK leaves the
+ *    buffer in eBGRA8888 (byte3 = alpha) and the OVL/scanout path has
+ *    been observed to render ARGB8888 content black when the alpha byte
+ *    is not 0xff (pkgs/gemwl/gemwl.c "ARGB8888 renders BLACK … panfrost
+ *    silently fails").  The primary plane advertises XRGB8888, because
+ *    the DRM core's drm_fb_build_fourcc_list() strips the alpha channel
+ *    from the native ARGB8888 format ("primary planes usually don't
+ *    support alpha").  fb->format is therefore always XRGB8888 while the
+ *    scanout format here is ARGB8888, so drm_fb_blit() takes its
+ *    XRGB8888 -> ARGB8888 conversion path, which fills alpha with 0xff
+ *    as part of the copy (drm_fb_xrgb8888_to_argb8888_line()).  No
+ *    separate alpha pass is needed or wanted: the original per-pixel
+ *    writeb() loop ran 2.3M barriered byte stores per full-screen update
+ *    in the DRM commit worker and pinned it at ~100 % CPU.  [2026-09-10;
+ *    rewritten 2026-09-10k]
+ *
+ *  - Fast single-pass copy + damage-scoped cache sync.  [2026-10-03,
+ *    gemini-debian Plasma investigation]  perf under KWin showed the
+ *    generic drm_fb_blit() path costing ~20 ms per commit for a small
+ *    window (es2gears ~28 fps on glass): __drm_fb_xfrm ~45 %, its line
+ *    buffer memmove + __memcpy_toio ~35 %, and the whole-object cache
+ *    clean+invalidate of 509bd9e ~20 %.  For XRGB/ARGB8888 sources the
+ *    copy is now one loop per damaged row: 8-byte loads, alpha forced to
+ *    0xff with one OR per two pixels, 8-byte stores straight into the WC
+ *    scanout (memcpy-speed; plain copy of a full frame ≈ 7 ms at the
+ *    measured 2.8 GB/s).  The cache sync from 509bd9e (reverted in
+ *    063585d) is back but limited to the byte range actually copied:
+ *    the GPU renders into our shmem objects with non-coherent DMA while
+ *    the blit reads them through a cached vmap, so stale lines are
+ *    possible in principle (the X "residue" turned out to be X damage,
+ *    not this).  Live switches (/sys/module/geminipda_drm/parameters):
+ *    fast_copy, cache_sync; per-commit stats stat_* (copy time incl.
+ *    sync, pixels copied, full-frame count) for measuring without
+ *    ftrace.  No hardware register is touched (CORE RULE 5).
+ *
+ *  - Software vblank at refresh_hz (default 60) so flips complete at
+ *    panel rate instead of copy rate.  [2026-10-03] See the comment above
+ *    geminipda_drm_vblank_tick().
+ *
+ *  - Hardware vblank + vblank-aligned copy ("vsync1", 2026-10-07).  The
+ *    panel runs in DSI VIDEO mode (vendor LCM aeon_ssd2092_fhd_dsi_solomon:
+ *    SYNC_PULSE_VDO_MODE): RDMA0 reads the LK buffer from DRAM every frame
+ *    and raises its frame-done interrupt (INT_STATUS bit 2, vendor
+ *    ddp_irq.c; the vendor kernel maps DISP_PATH_EVENT_IF_VSYNC to
+ *    DDP_IRQ_RDMA0_DONE).  When the DT node points at disp_rdma0
+ *    (mediatek,rdma) this driver takes that interrupt as its vblank.  The
+ *    ONLY registers this driver writes are RDMA0 INT_ENABLE (its own bit or
+ *    0; LK leaves 0x3f), INT_STATUS (write-0-to-clear) and OVL0 SRC_CON
+ *    bit 3 (see "ovl-l3" below) — no panel, DSI or mutex state.  Measured 2026-10-07: 59.17 Hz (16.90 ms), video
+ *    sync-pulse, 120 blank lines (~0.89 ms).  A
+ *    probe-time self-test falls back to the software vblank if the
+ *    interrupt is silent or storms.
+ *    With chase=1 the commit waits for the next frame-done, completes the
+ *    flip with that vblank's timestamp and then copies: a full-frame copy
+ *    (~7 ms) outruns the scan (~16 ms for 2160 lines), so when it starts in
+ *    the vertical blank the beam never overtakes it and the frame is shown
+ *    whole — no tearing, no second buffer.  OVL0 (mediatek,ovl) is read
+ *    to log which layer scans out the LK buffer (for the later page-flip /
+ *    zero-copy steps).
+ *
+ *  - OVL0 layer 3 off ("ovl-l3", 2026-10-12).  LK leaves a second OVL0
+ *    layer enabled on top of ours: L3 = vram page 1 (fb + 0x908000), pitch
+ *    4320, fully transparent (0 of 2332800 px with alpha != 0, checked with
+ *    bin/scanout-idle-test.py).  It still costs a second full-frame DRAM
+ *    read every frame, screen on or blanked (video mode keeps scanning):
+ *    ~20 mA in a 4-round on/off A/B.  With ovl_l3_off=1 (default) probe
+ *    clears SRC_CON bit 3 if L3 points into LK's vram, is not the layer
+ *    showing fb_base, and a sample of its rows is transparent; remove and
+ *    shutdown put LK's SRC_CON back.  Nothing visible changes.
+ *
+ *  - OVL0 layer 0 off while the display is off ("blank-l0", 2026-10-13).
+ *    Video mode keeps RDMA0/DSI scanning while blanked, and L0 is then the
+ *    only DRAM reader of the pipe (RDMA0 is direct-link).  With blank_l0=1
+ *    (default) CRTC disable clears SRC_CON bit 0 (OVL outputs its black
+ *    background; DSI timing, RDMA0 and its vblank IRQ keep running) and
+ *    CRTC enable sets it again — only if probe saw L0 on and showing
+ *    fb_base.  devmem A/B, screen lit: ~50-90 mA.  Also a prerequisite for
+ *    SPM DRAM self-refresh (claude/idle-power.md, SPM step 3).  remove /
+ *    shutdown turn L0 back on.
+ *
+ * CORE RULE 5: LK initialises the panel at boot.  The one exception is
+ * panel-pm (2026-10-21, user-approved): the stock vendor off/on sequence
+ * for suspend, re-sending the vendor init table through LK's running DSI
+ * setup, with fail-to-off safeguards (see the comment above
+ * geminipda_panel_off()).  It is inert unless the DT links it and
+ * panel_suspend or the "panel" parameter asks for it.  The
+ * banned mediatek-drm/mtk-mmsys/DSI-PHY stack (which WOULD re-drive the
+ * panel) stays excluded — see devices/planet-geminipda/kernel/default.nix.
+ */
+
+#include <linux/aperture.h>
+#include <linux/backlight.h>
+#include <linux/dma-mapping.h>
+#include <linux/delay.h>
+#include <linux/hrtimer.h>
+#include <linux/init.h>
+#include <linux/interrupt.h>
+#include <linux/io.h>
+#include <linux/ktime.h>
+#include <linux/module.h>
+#include <linux/scatterlist.h>
+#include <linux/of.h>
+#include <linux/of_address.h>
+#include <linux/of_irq.h>
+#include <linux/platform_device.h>
+#include <linux/gpio/consumer.h>
+#include <linux/i2c.h>
+#include <linux/iopoll.h>
+#include <linux/mfd/syscon.h>
+#include <linux/mutex.h>
+#include <linux/regmap.h>
+#include <linux/unaligned.h>
+
+#include <drm/drm_atomic.h>
+#include <drm/drm_atomic_helper.h>
+#include <drm/drm_atomic_state_helper.h>
+#include <drm/drm_connector.h>
+#include <drm/drm_crtc_helper.h>
+#include <drm/drm_damage_helper.h>
+#include <drm/drm_device.h>
+#include <drm/drm_drv.h>
+#include <drm/drm_fbdev_shmem.h>
+#include <drm/clients/drm_client_setup.h>
+#include <drm/drm_format_helper.h>
+#include <drm/drm_fourcc.h>
+#include <drm/drm_framebuffer.h>
+#include <drm/drm_gem_atomic_helper.h>
+#include <drm/drm_gem_framebuffer_helper.h>
+#include <drm/drm_gem_shmem_helper.h>
+#include <drm/drm_managed.h>
+#include <drm/drm_modeset_helper_vtables.h>
+#include <drm/drm_plane_helper.h>
+#include <drm/drm_probe_helper.h>
+#include <drm/drm_vblank.h>
+
+#define DRIVER_NAME	"geminipda-drm"
+#define DRIVER_DESC	"Gemini PDA (MT6797) LK framebuffer DRM/KMS driver"
+#define DRIVER_DATE	"20261007"
+#define DRIVER_MAJOR	1
+#define DRIVER_MINOR	0
+
+/*
+ * LK panel geometry.  1080x2160 native, ALIGN(1080,32) = 1088 px
+ * (4352 B) row pitch, eBGRA8888 == Linux a8r8g8b8 == DRM ARGB8888.
+ * Receipts: geminipda-fb.c header (verified on glass 2026-08-31).
+ */
+#define GEMINIPDA_DRM_WIDTH	1080
+#define GEMINIPDA_DRM_HEIGHT	2160
+#define GEMINIPDA_DRM_PITCH	(1088 * 4)
+#define GEMINIPDA_DRM_FORMAT	DRM_FORMAT_ARGB8888
+/* ~5.99" diagonal -> 68 x 136 mm (portrait native). */
+#define GEMINIPDA_DRM_WIDTH_MM	68
+#define GEMINIPDA_DRM_HEIGHT_MM	136
+
+/*
+ * Physical mounting of the panel.  DRM_MODE_PANEL_ORIENTATION_LEFT_UP
+ * reproduces gemwl's default output transform of 90 degrees.  Override
+ * on the kernel command line with geminipda-drm.panel_orientation=<0..3>
+ * (0=normal, 1=upside-down, 2=left-up, 3=right-up) if the glass is
+ * rotated/flipped on a given unit.
+ */
+static int panel_orientation = DRM_MODE_PANEL_ORIENTATION_LEFT_UP;
+module_param(panel_orientation, int, 0444);
+MODULE_PARM_DESC(panel_orientation,
+	"Panel mounting: 0=normal, 1=upside-down, 2=left-up, 3=right-up");
+
+/* Live A/B switches (see the 2026-10-03 note in the file header). */
+static bool fast_copy = true;
+module_param(fast_copy, bool, 0644);
+MODULE_PARM_DESC(fast_copy,
+	"Single-pass XRGB/ARGB8888 scanout copy (0 = generic drm_fb_blit)");
+
+static bool cache_sync = true;
+module_param(cache_sync, bool, 0644);
+MODULE_PARM_DESC(cache_sync,
+	"Clean+invalidate the CPU cache over the copied range before the blit");
+
+/*
+ * Per-commit statistics, read-only except stat_copy_us_max (write 0 to
+ * reset).  Average copy time over an interval = delta(stat_copy_us_total)
+ * / delta(stat_commits).  "Copy" includes the cache sync.
+ */
+static unsigned long stat_commits;
+module_param(stat_commits, ulong, 0444);
+static unsigned long stat_copy_us_total;
+module_param(stat_copy_us_total, ulong, 0444);
+static unsigned int stat_copy_us_last;
+module_param(stat_copy_us_last, uint, 0444);
+static unsigned int stat_copy_us_max;
+module_param(stat_copy_us_max, uint, 0644);
+static unsigned int stat_px_last;
+module_param(stat_px_last, uint, 0444);
+static unsigned long stat_full_frames;
+module_param(stat_full_frames, ulong, 0444);
+
+/*
+ * Display engine registers (vendor ddp_reg.h, gemian/gemini-linux-kernel-3.18
+ * drivers/misc/mediatek/video/mt6797/dispsys; same layout as mainline
+ * mtk_disp_rdma.c / mtk_disp_ovl.c).  Only RDMA_INT_ENABLE / RDMA_INT_STATUS
+ * and OVL_SRC_CON (layer 3 and layer 0 enable bits only) are ever written.
+ */
+#define RDMA_INT_ENABLE		0x000
+#define RDMA_INT_STATUS		0x004	/* write 0 to clear (vendor writes ~sta) */
+#define RDMA_GLOBAL_CON		0x010	/* bit0 engine enable, bit1 memory mode */
+#define RDMA_SIZE_CON_0		0x014
+#define RDMA_SIZE_CON_1		0x018
+#define RDMA_OUT_LINE_CNT	0x0fc
+#define OVL_SRC_CON		0x02c
+#define OVL_L_CON(n)		(0x030 + 0x20 * (n))
+#define OVL_L_PITCH(n)		(0x044 + 0x20 * (n))
+#define OVL_L_ADDR(n)		(0xf40 + 0x20 * (n))
+#define OVL_L_SRC_SIZE(n)	(0x038 + 0x20 * (n))
+#define OVL_L3			3
+
+/* ovl-l3: switch off LK's transparent OVL0 layer 3 (applies at probe). */
+static bool ovl_l3_off = true;
+module_param(ovl_l3_off, bool, 0444);
+MODULE_PARM_DESC(ovl_l3_off,
+	"Disable LK's transparent OVL0 layer 3 (saves a full-frame DRAM read per frame; default on)");
+
+/* blank-l0: OVL0 layer 0 off while the CRTC is off (see the header). */
+static bool blank_l0 = true;
+module_param(blank_l0, bool, 0644);
+MODULE_PARM_DESC(blank_l0,
+	"Switch OVL0 layer 0 (the LK scanout layer) off while the display is off: no DRAM scanout when blanked (default on)");
+
+/* Hardware vblank (vsync1).  hw_vblank / vblank_irq_bit apply at probe. */
+static bool hw_vblank = true;
+module_param(hw_vblank, bool, 0444);
+MODULE_PARM_DESC(hw_vblank,
+	"Use RDMA0's frame interrupt as vblank when the DT provides it (default on)");
+
+static unsigned int vblank_irq_bit = 2;
+module_param(vblank_irq_bit, uint, 0444);
+MODULE_PARM_DESC(vblank_irq_bit,
+	"RDMA0 INT_STATUS bit used as vblank: 2 = frame done (default), 1 = frame start");
+
+static bool chase = true;
+module_param(chase, bool, 0644);
+MODULE_PARM_DESC(chase,
+	"With hw vblank: start each copy at frame-done so it stays ahead of the scan");
+
+/* hw vblank statistics (read-only) */
+static unsigned long stat_vblank_irqs;
+module_param(stat_vblank_irqs, ulong, 0444);
+static unsigned int stat_irq_line;	/* RDMA0 OUT_LINE_CNT seen in the IRQ */
+module_param(stat_irq_line, uint, 0444);
+static unsigned int stat_chase_line;	/* OUT_LINE_CNT when a chased copy starts */
+module_param(stat_chase_line, uint, 0444);
+static unsigned int stat_chase_line_max;	/* write 0 to reset */
+module_param(stat_chase_line_max, uint, 0644);
+static unsigned long stat_chased;
+module_param(stat_chased, ulong, 0444);
+static unsigned int stat_hw_period_us;	/* measured at probe */
+module_param(stat_hw_period_us, uint, 0444);
+
+struct geminipda_drm_device {
+	struct drm_device dev;
+	struct drm_plane primary_plane;
+	struct drm_crtc crtc;
+	struct drm_encoder encoder;
+	struct drm_connector connector;
+	const struct drm_format_info *format;
+	unsigned int pitch;
+	void __iomem *screen_base;
+	struct drm_display_mode mode;
+	u32 formats[4];
+	/* Software vblank (see geminipda_drm_vblank_tick()). */
+	struct hrtimer vblank_timer;
+	u64 vblank_period_ns;
+	bool vblank_on;
+	/* Hardware vblank (RDMA0 frame interrupt), see vsync1 in the header. */
+	void __iomem *rdma;
+	int rdma_irq;
+	u32 rdma_inten_orig;
+	bool hw;		/* RDMA0 IRQ is the vblank source */
+	bool drm_ready;		/* vblank core initialised: IRQ may report */
+	ktime_t hw_last;	/* timestamp of the last frame interrupt */
+	unsigned int selftest_irqs;
+	ktime_t selftest_first;
+	/* OVL0 (mediatek,ovl), see ovl-l3 in the header. */
+	void __iomem *ovl;
+	u32 ovl_src_orig;
+	bool ovl_l3_cleared;	/* SRC_CON bit 3 cleared by us: restore on exit */
+	bool ovl_l0_ours;	/* probe: L0 on and showing fb_base -> blank_l0 may use it */
+	bool ovl_l0_off;	/* SRC_CON bit 0 cleared by blank_l0 */
+	bool crtc_on;		/* CRTC enabled (backlight wanted) */
+	/* Panel off/on, see "panel-pm" above geminipda_panel_off(). */
+	bool panel_ok;		/* probe found everything: panel-pm usable */
+	int panel_state;	/* PANEL_ON / PANEL_OFF / PANEL_FAILED */
+	bool panel_abort;	/* set by the guard timer */
+	bool panel_resume_on;	/* suspend switched it off: switch on in resume */
+	void __iomem *dsi;
+	struct regmap *mmsys;
+	struct i2c_client *bias;
+	struct gpio_desc *enp, *enn;
+	u8 bias_vpos, bias_vneg;	/* LK's values, read at probe */
+	struct hrtimer panel_guard;
+};
+
+static struct geminipda_drm_device *
+geminipda_drm_device_of_dev(struct drm_device *dev)
+{
+	return container_of(dev, struct geminipda_drm_device, dev);
+}
+
+/*
+ * Geometry from /chosen.  Kept in sync with geminipda_fb_get_geometry()
+ * in drivers/video/fbdev/geminipda-fb.c (that driver and this one are
+ * alternative views of the same LK handover).
+ */
+static int geminipda_drm_get_geometry(u64 *fb_base, u32 *fb_size)
+{
+	struct device_node *chosen;
+	const __be32 *val;
+	const u8 *b;
+	int len;
+
+	chosen = of_find_node_by_path("/chosen");
+	if (!chosen)
+		return -ENODEV;
+
+	/* Hardware path: raw LE blob "atag,videolfb". */
+	val = of_get_property(chosen, "atag,videolfb", &len);
+	if (val && len >= 8 + 4 + 4 + 4) {
+		b = (const u8 *)val;
+		*fb_base = get_unaligned_le64(b);
+		*fb_size = get_unaligned_le32(b + 16);
+		of_node_put(chosen);
+		return 0;
+	}
+
+	/* FPGA-only fallback: separate big-endian props. */
+	*fb_base = 0;
+	val = of_get_property(chosen, "atag,videolfb-fb_base_h", &len);
+	if (!val || len != 4)
+		goto err;
+	*fb_base = (u64)be32_to_cpu(*val) << 32;
+
+	val = of_get_property(chosen, "atag,videolfb-fb_base_l", &len);
+	if (!val || len != 4)
+		goto err;
+	*fb_base |= be32_to_cpu(*val);
+
+	val = of_get_property(chosen, "atag,videolfb-vramSize", &len);
+	if (!val || len != 4)
+		goto err;
+	*fb_size = be32_to_cpu(*val);
+
+	of_node_put(chosen);
+	return 0;
+err:
+	of_node_put(chosen);
+	return -ENODEV;
+}
+
+static const uint64_t geminipda_drm_primary_plane_format_modifiers[] = {
+	DRM_FORMAT_MOD_LINEAR,
+	DRM_FORMAT_MOD_INVALID
+};
+
+/*
+ * Make GPU writes in [start, start + len) of plane 0's object visible to
+ * the CPU blit.  Our own (non-imported) shmem objects are rendered into
+ * by panfrost via kmsro with non-coherent DMA but read here through a
+ * cached vmap; drm_gem_fb_begin_cpu_access() only syncs IMPORTED objects.
+ * Clean first (keeps CPU-written lines from software-rendering clients
+ * that mmap the dumb buffer), then invalidate.  Only the byte range the
+ * blit reads is touched — 509bd9e did the whole ~9 MB object per commit.
+ *
+ * The ranges are synced with dma_sync_single_range_*() on the segments
+ * of the object's sg mapping; with dma-direct (no IOMMU on this device)
+ * DMA segments == CPU segments, so object offsets map 1:1.
+ */
+static void geminipda_drm_sync_range_for_cpu(struct drm_framebuffer *fb,
+					     size_t start, size_t len)
+{
+	struct device *dmadev = fb->dev->dev;
+	struct drm_gem_object *obj = drm_gem_fb_get_obj(fb, 0);
+	struct sg_table *sgt;
+	struct scatterlist *sg;
+	size_t end = start + len, seg_start = 0;
+	unsigned int i;
+
+	if (!obj || obj->import_attach || !len)
+		return;	/* imported: begin_cpu_access synced it */
+
+	sgt = drm_gem_shmem_get_pages_sgt(to_drm_gem_shmem_obj(obj));
+	if (IS_ERR(sgt))
+		return;
+
+	for_each_sgtable_dma_sg(sgt, sg, i) {
+		size_t seg_end = seg_start + sg_dma_len(sg);
+
+		if (seg_start >= end)
+			break;
+		if (seg_end > start) {
+			size_t a = max(start, seg_start);
+			size_t b = min(end, seg_end);
+
+			dma_sync_single_range_for_device(dmadev, sg_dma_address(sg),
+							 a - seg_start, b - a,
+							 DMA_TO_DEVICE);
+			dma_sync_single_range_for_cpu(dmadev, sg_dma_address(sg),
+						      a - seg_start, b - a,
+						      DMA_FROM_DEVICE);
+		}
+		seg_start = seg_end;
+	}
+}
+
+/*
+ * One-pass XRGB/ARGB8888 -> scanout ARGB8888 copy of a w x h rectangle:
+ * 8-byte loads from the (cached) shadow mapping, alpha forced to 0xff
+ * for both pixels with one OR, 8-byte stores into the write-combined
+ * scanout.  Pixels are little-endian u32 0xAARRGGBB, so two pixels in a
+ * u64 have their alpha bytes at bits 31:24 and 63:56.
+ */
+#define GEMINIPDA_ALPHA2	0xff000000ff000000ULL
+
+static void geminipda_drm_copy_rect(u8 __iomem *dst, unsigned int dpitch,
+				    const u8 *src, unsigned int spitch,
+				    unsigned int w, unsigned int h)
+{
+	while (h--) {
+		u8 __iomem *d = dst;
+		const u8 *s = src;
+		unsigned int n = w;
+
+		/* Align the destination to 8 bytes (odd start column). */
+		if (n && ((unsigned long)(__force void *)d & 7)) {
+			__raw_writel(get_unaligned((const u32 *)s) | 0xff000000U, d);
+			d += 4;
+			s += 4;
+			n--;
+		}
+		while (n >= 8) {
+			u64 p0 = get_unaligned((const u64 *)(s + 0));
+			u64 p1 = get_unaligned((const u64 *)(s + 8));
+			u64 p2 = get_unaligned((const u64 *)(s + 16));
+			u64 p3 = get_unaligned((const u64 *)(s + 24));
+
+			__raw_writeq(p0 | GEMINIPDA_ALPHA2, d + 0);
+			__raw_writeq(p1 | GEMINIPDA_ALPHA2, d + 8);
+			__raw_writeq(p2 | GEMINIPDA_ALPHA2, d + 16);
+			__raw_writeq(p3 | GEMINIPDA_ALPHA2, d + 24);
+			d += 32;
+			s += 32;
+			n -= 8;
+		}
+		while (n >= 2) {
+			__raw_writeq(get_unaligned((const u64 *)s) | GEMINIPDA_ALPHA2, d);
+			d += 8;
+			s += 8;
+			n -= 2;
+		}
+		if (n)
+			__raw_writel(get_unaligned((const u32 *)s) | 0xff000000U, d);
+
+		dst += dpitch;
+		src += spitch;
+	}
+}
+
+static void
+geminipda_drm_primary_plane_helper_atomic_update(struct drm_plane *plane,
+						 struct drm_atomic_state *state)
+{
+	struct drm_plane_state *plane_state = drm_atomic_get_new_plane_state(state, plane);
+	struct drm_plane_state *old_plane_state = drm_atomic_get_old_plane_state(state, plane);
+	struct drm_shadow_plane_state *shadow_plane_state = to_drm_shadow_plane_state(plane_state);
+	struct drm_framebuffer *fb = plane_state->fb;
+	struct drm_device *dev = plane->dev;
+	struct geminipda_drm_device *sdev = geminipda_drm_device_of_dev(dev);
+	struct drm_atomic_helper_damage_iter iter;
+	struct drm_rect damage;
+	bool fast, synced_all = false;
+	unsigned int px = 0, us;
+	u64 t0;
+	int ret, idx;
+
+	if (!fb)
+		return;
+
+	ret = drm_gem_fb_begin_cpu_access(fb, DMA_FROM_DEVICE);
+	if (ret)
+		return;
+
+	if (!drm_dev_enter(dev, &idx))
+		goto out;
+
+	t0 = ktime_get_ns();
+
+	fast = fast_copy && !shadow_plane_state->data[0].is_iomem &&
+	       (fb->format->format == DRM_FORMAT_XRGB8888 ||
+		fb->format->format == DRM_FORMAT_ARGB8888);
+
+	drm_atomic_helper_damage_iter_init(&iter, old_plane_state, plane_state);
+	drm_atomic_for_each_plane_damage(&iter, &damage) {
+		struct drm_rect dst_clip = plane_state->dst;
+		unsigned int w, h;
+
+		if (!drm_rect_intersect(&dst_clip, &damage))
+			continue;
+
+		w = drm_rect_width(&dst_clip);
+		h = drm_rect_height(&dst_clip);
+		if (!w || !h)
+			continue;
+		px += w * h;
+
+		if (fast) {
+			/*
+			 * The plane is unscaled and full-screen (fixed mode,
+			 * drm_plane_helper_atomic_check), so source and
+			 * destination share coordinates.
+			 */
+			size_t soff = fb->offsets[0] +
+				      (size_t)dst_clip.y1 * fb->pitches[0] +
+				      (size_t)dst_clip.x1 * 4;
+			size_t slen = (size_t)(h - 1) * fb->pitches[0] +
+				      (size_t)w * 4;
+
+			if (cache_sync)
+				geminipda_drm_sync_range_for_cpu(fb, soff, slen);
+
+			geminipda_drm_copy_rect((u8 __iomem *)sdev->screen_base +
+						(size_t)dst_clip.y1 * sdev->pitch +
+						(size_t)dst_clip.x1 * 4,
+						sdev->pitch,
+						(const u8 *)shadow_plane_state->data[0].vaddr + soff,
+						fb->pitches[0], w, h);
+		} else {
+			struct iosys_map dst = IOSYS_MAP_INIT_VADDR_IOMEM(sdev->screen_base);
+			unsigned int offset;
+
+			if (cache_sync && !synced_all) {
+				struct drm_gem_object *obj = drm_gem_fb_get_obj(fb, 0);
+
+				if (obj)
+					geminipda_drm_sync_range_for_cpu(fb, 0, obj->size);
+				synced_all = true;
+			}
+
+			offset = drm_fb_clip_offset(sdev->pitch, sdev->format, &dst_clip);
+			iosys_map_incr(&dst, offset);
+
+			/*
+			 * Generic path: drm_fb_blit() runs the XRGB8888 ->
+			 * ARGB8888 conversion, which fills alpha with 0xff (see
+			 * the file header).  Do NOT add a separate per-pixel
+			 * alpha pass: that pinned the commit worker at 100 %.
+			 */
+			drm_fb_blit(&dst, &sdev->pitch, sdev->format->format,
+				    shadow_plane_state->data, fb, &damage,
+				    &shadow_plane_state->fmtcnv_state);
+		}
+	}
+
+	/* Drain the write-combining buffer before the (fake) vblank event. */
+	wmb();
+
+	us = div_u64(ktime_get_ns() - t0, 1000);
+	stat_commits++;
+	stat_copy_us_total += us;
+	stat_copy_us_last = us;
+	if (us > stat_copy_us_max)
+		stat_copy_us_max = us;
+	stat_px_last = px;
+	if (px >= GEMINIPDA_DRM_WIDTH * GEMINIPDA_DRM_HEIGHT)
+		stat_full_frames++;
+
+	drm_dev_exit(idx);
+out:
+	drm_gem_fb_end_cpu_access(fb, DMA_FROM_DEVICE);
+}
+
+static void
+geminipda_drm_primary_plane_helper_atomic_disable(struct drm_plane *plane,
+						  struct drm_atomic_state *state)
+{
+	struct drm_device *dev = plane->dev;
+	struct geminipda_drm_device *sdev = geminipda_drm_device_of_dev(dev);
+	int idx;
+
+	if (!drm_dev_enter(dev, &idx))
+		return;
+
+	/* Clear screen to black if disabled. */
+	memset_io(sdev->screen_base, 0, (size_t)sdev->pitch * sdev->mode.vdisplay);
+
+	drm_dev_exit(idx);
+}
+
+/* [port 6.18] drm_plane_helper_atomic_check() is gone: same checks inline. */
+static int geminipda_drm_primary_plane_atomic_check(struct drm_plane *plane,
+						    struct drm_atomic_state *state)
+{
+	struct drm_plane_state *new_plane_state =
+		drm_atomic_get_new_plane_state(state, plane);
+	struct drm_crtc_state *new_crtc_state = NULL;
+
+	if (new_plane_state->crtc)
+		new_crtc_state = drm_atomic_get_new_crtc_state(state,
+							new_plane_state->crtc);
+
+	return drm_atomic_helper_check_plane_state(new_plane_state,
+						   new_crtc_state,
+						   DRM_PLANE_NO_SCALING,
+						   DRM_PLANE_NO_SCALING,
+						   false, false);
+}
+
+static const struct drm_plane_helper_funcs geminipda_drm_primary_plane_helper_funcs = {
+	DRM_GEM_SHADOW_PLANE_HELPER_FUNCS,
+	.atomic_check = geminipda_drm_primary_plane_atomic_check,
+	.atomic_update = geminipda_drm_primary_plane_helper_atomic_update,
+	.atomic_disable = geminipda_drm_primary_plane_helper_atomic_disable,
+};
+
+static const struct drm_plane_funcs geminipda_drm_primary_plane_funcs = {
+	.update_plane = drm_atomic_helper_update_plane,
+	.disable_plane = drm_atomic_helper_disable_plane,
+	.destroy = drm_plane_cleanup,
+	DRM_GEM_SHADOW_PLANE_FUNCS,
+};
+
+static enum drm_mode_status
+geminipda_drm_crtc_helper_mode_valid(struct drm_crtc *crtc,
+				     const struct drm_display_mode *mode)
+{
+	struct geminipda_drm_device *sdev = geminipda_drm_device_of_dev(crtc->dev);
+
+	return drm_crtc_helper_mode_valid_fixed(crtc, mode, &sdev->mode);
+}
+
+/*
+ * Software vblank.  [2026-10-03]
+ *
+ * The LK scanout is free-running and this driver never touches the
+ * display hardware (CORE RULE 5), so there is no real vblank interrupt.
+ * Without one, the DRM core completed every page flip as soon as the
+ * blit finished, compositors believed the panel refreshed at copy speed
+ * (labwc: ~157 commits/s on a 60 Hz panel — ~100 wasted frames/s) and
+ * KWin's frame scheduler worked from irregular timestamps.  An hrtimer
+ * now ticks at refresh_hz and drives drm_crtc_handle_vblank(); flip
+ * events are armed in atomic_flush and delivered on the next tick, with
+ * exact periodic timestamps (as in vkms).  The tick is NOT synchronised
+ * to the panel's real scan (that needs the OVL/RDMA frame IRQ), so
+ * tearing is unchanged.
+ *
+ * refresh_hz (0644): 60 = pace like the panel (default; 1..240 accepted);
+ * 0 = uncapped: flip events are sent straight from atomic_flush and the
+ * commit tail skips its wait-for-vblank (the old behaviour, for measuring
+ * headroom) while the tick itself keeps running at 60 Hz for anything
+ * that waits on vblank counts.  Changes apply from the next commit/tick.
+ *
+ * disable_vblank must not hrtimer_cancel(): the core calls it under
+ * vblank_time_lock, which drm_handle_vblank() in the callback also takes.
+ * Instead the callback checks vblank_on after handling and stops itself.
+ */
+static unsigned int refresh_hz = 60;
+module_param(refresh_hz, uint, 0644);
+MODULE_PARM_DESC(refresh_hz,
+	"Software vblank rate in Hz (60 = panel; 0 = complete flips immediately)");
+
+static u64 geminipda_drm_vblank_period_ns(void)
+{
+	unsigned int hz = READ_ONCE(refresh_hz);
+
+	/* 0 = uncapped flips; the tick itself stays at the panel's 60 Hz. */
+	return div_u64(NSEC_PER_SEC, hz ? clamp(hz, 1U, 240U) : 60U);
+}
+
+/*
+ * Keep the vblank core's frame duration equal to the tick period: with no
+ * hardware counter it derives vblank counts from timestamp deltas divided
+ * by framedur_ns, so a mismatch would make it drop or double-count ticks.
+ */
+static void geminipda_drm_set_period(struct geminipda_drm_device *sdev, u64 period)
+{
+	struct drm_vblank_crtc *vblank = &sdev->dev.vblank[drm_crtc_index(&sdev->crtc)];
+
+	WRITE_ONCE(sdev->vblank_period_ns, period);
+	WRITE_ONCE(vblank->framedur_ns, (int)period);
+}
+
+static enum hrtimer_restart geminipda_drm_vblank_tick(struct hrtimer *timer)
+{
+	struct geminipda_drm_device *sdev =
+		container_of(timer, struct geminipda_drm_device, vblank_timer);
+	u64 period = geminipda_drm_vblank_period_ns();
+
+	if (!READ_ONCE(sdev->vblank_on))
+		return HRTIMER_NORESTART;
+
+	/* Forward first (as real hw latches before the IRQ); see timestamp. */
+	if (period != READ_ONCE(sdev->vblank_period_ns))
+		geminipda_drm_set_period(sdev, period);
+	hrtimer_forward_now(timer, ns_to_ktime(period));
+
+	drm_crtc_handle_vblank(&sdev->crtc);
+
+	return READ_ONCE(sdev->vblank_on) ? HRTIMER_RESTART : HRTIMER_NORESTART;
+}
+
+/*
+ * LK leaves RDMA0 INT_ENABLE = 0x3f (every source) with nobody handling the
+ * line (probe 2026-10-07: INT_STA 0x26 pending).  Once we request the IRQ,
+ * any other enabled source would hold the level line with no handler able
+ * to claim it, so this driver owns INT_ENABLE outright: only its own bit, or
+ * nothing.
+ */
+static void geminipda_drm_rdma_irq_mask(struct geminipda_drm_device *sdev, bool on)
+{
+	if (on) {
+		writel(0, sdev->rdma + RDMA_INT_STATUS);	/* drop stale events */
+		writel(BIT(vblank_irq_bit), sdev->rdma + RDMA_INT_ENABLE);
+	} else {
+		writel(0, sdev->rdma + RDMA_INT_ENABLE);
+	}
+}
+
+static int geminipda_drm_enable_vblank(struct drm_crtc *crtc)
+{
+	struct geminipda_drm_device *sdev = geminipda_drm_device_of_dev(crtc->dev);
+	u64 period = geminipda_drm_vblank_period_ns();
+
+	if (sdev->hw) {
+		drm_calc_timestamping_constants(crtc, &crtc->mode);
+		geminipda_drm_rdma_irq_mask(sdev, true);
+		return 0;
+	}
+
+	drm_calc_timestamping_constants(crtc, &crtc->mode);
+	geminipda_drm_set_period(sdev, period);
+	WRITE_ONCE(sdev->vblank_on, true);
+	hrtimer_start(&sdev->vblank_timer, ns_to_ktime(period), HRTIMER_MODE_REL);
+
+	return 0;
+}
+
+static void geminipda_drm_disable_vblank(struct drm_crtc *crtc)
+{
+	struct geminipda_drm_device *sdev = geminipda_drm_device_of_dev(crtc->dev);
+
+	if (sdev->hw) {
+		geminipda_drm_rdma_irq_mask(sdev, false);
+		return;
+	}
+	WRITE_ONCE(sdev->vblank_on, false);
+	hrtimer_try_to_cancel(&sdev->vblank_timer);
+}
+
+static bool geminipda_drm_get_vblank_timestamp(struct drm_crtc *crtc,
+					       int *max_error,
+					       ktime_t *vblank_time,
+					       bool in_vblank_irq)
+{
+	struct geminipda_drm_device *sdev = geminipda_drm_device_of_dev(crtc->dev);
+	struct drm_vblank_crtc *vblank = &crtc->dev->vblank[drm_crtc_index(crtc)];
+
+	if (!READ_ONCE(vblank->enabled)) {
+		*vblank_time = ktime_get();
+		return true;
+	}
+
+	if (sdev->hw) {
+		ktime_t t = READ_ONCE(sdev->hw_last);
+
+		*vblank_time = t ? t : ktime_get();
+		return true;
+	}
+
+	/* The timer was forwarded before handling: back up one period. */
+	*vblank_time = ktime_sub_ns(READ_ONCE(sdev->vblank_timer.node.expires),
+				    READ_ONCE(sdev->vblank_period_ns));
+	return true;
+}
+
+/*
+ * Display "off" (DPMS / KWin screen blanking, 2026-10-05): the panel
+ * itself must stay powered (only LK can initialise it again, CORE RULE
+ * 5), so CRTC disable used to leave the LCD backlight lit behind a black
+ * frame. Blank the backlight instead (backlight_disable(): pwm-backlight
+ * drives 0 while keeping the user's brightness setting) and unblank it
+ * on enable. The backlight is looked up by its sysfs name ("backlight",
+ * the DT pwm-backlight node) when needed, so no DT link is required.
+ */
+static bool blank_backlight = true;
+module_param(blank_backlight, bool, 0644);
+MODULE_PARM_DESC(blank_backlight, "switch the LCD backlight off while the display is off (default on)");
+
+static void geminipda_drm_set_backlight(bool on)
+{
+	struct backlight_device *bd;
+
+	bd = backlight_device_get_by_name("backlight");
+	if (!bd)
+		return;
+	if (on)
+		backlight_enable(bd);
+	else
+		backlight_disable(bd);
+	put_device(&bd->dev);
+}
+
+/* blank-l0: L0 off while the CRTC is off, on again before it is shown. */
+static void geminipda_drm_ovl_l0(struct geminipda_drm_device *sdev, bool on)
+{
+	u32 src;
+
+	if (!sdev->ovl || !sdev->ovl_l0_ours)
+		return;
+	if (!on && (!READ_ONCE(blank_l0) || sdev->ovl_l0_off))
+		return;
+	if (on && !sdev->ovl_l0_off)
+		return;
+	src = readl(sdev->ovl + OVL_SRC_CON);
+	writel(on ? (src | BIT(0)) : (src & ~BIT(0)), sdev->ovl + OVL_SRC_CON);
+	sdev->ovl_l0_off = !on;
+}
+
+/*
+ * Panel off/on ("panel-pm", 2026-10-21; research: docs/display.md "Panel
+ * off/on (stock sequence)").  Stock powers the SSD2092 down on every
+ * suspend and re-initialises it on resume; until now this driver left it
+ * biased and unrefreshed through every sleep (6 screen burns).  Panel side
+ * exactly as the vendor 3.18 lcm driver (aeon_ssd2092_fhd_dsi_solomon.c):
+ *   off: DCS 0x28, 50 ms, DCS 0x10, 120 ms, 10 ms, RESET low, ENN low, ENP low
+ *   on:  RESET low, ENP high, ENN high, 20 ms, bias regs over I2C (lp3101),
+ *        RESET 1, 10 ms, 0, 10 ms, 1, 20 ms, init table (186 vendor commands = 188 packets: 0xC3 split)
+ * DSI side: commands go out through the video-mode command slot (VM_CMD,
+ * vendor DSI_set_cmdq_V2 video branch, the path bin/sleep-tests/dcs.sh
+ * proved for 0x28/0x29); LK's DSI/RDMA/OVL setup keeps running.  Stock
+ * instead stops video around the sequence (command mode) — not done here.
+ *
+ * Safeguards (stock has none of these):
+ *  1. any error ends in the safe state (reset held, ENN/ENP low), never half on
+ *  2. no automatic retry (FAILED stays dark until "on" is written again)
+ *  3. bias values are LK's (read at probe, sanity-checked) and read back after
+ *     writing; the bias is never left on after a failed write
+ *  4. every command waits for VM_CMD_DONE with a timeout; packets over the
+ *     16-byte VM_CMD slot are refused (whole table checked at probe)
+ *  5. guard timer: if "on" has not finished panel_guard_ms after the bias
+ *     went on, the timer forces the safe state itself (covers a stuck
+ *     thread, not a whole-SoC hang)
+ *  6. backlight only after a successful init, and only if the CRTC is on
+ * Probe writes nothing; it only reads and checks.  panel_suspend (default
+ * off until tested) hooks this into system suspend/resume; the "panel"
+ * parameter runs it by hand ("off" / "on").
+ *
+ * CORE RULE 5 exception agreed by the user 2026-10-16/21: targeted panel
+ * writes, LK's DSI setup kept; mediatek-drm/tps65132 stay banned.  The DT
+ * panel@0 node's panel_pins state (reset/ENP low) must never be applied.
+ */
+#include "geminipda-ssd2092-init.h"
+
+#define DSI_START		0x000
+#define DSI_START_RUN		BIT(0)
+#define DSI_START_VM_CMD	BIT(16)
+#define DSI_INTSTA		0x00c	/* raw flags; write 0 to clear */
+#define DSI_INTSTA_VM_CMD_DONE	BIT(5)
+#define DSI_MODE_CTRL		0x014	/* 1 = sync-pulse video (LK) */
+#define DSI_VM_CMD_CON		0x130
+#define VM_CMD_EN_VFP		0x21	/* VM_CMD_EN | TS_VFP_EN, as LK leaves it */
+#define VM_CMD_KEEP		0x3d	/* EN, TIME_SEL, TS_VSA/VBP/VFP_EN */
+#define VM_CMD_LONG_PKT		BIT(1)
+#define DSI_VM_CMD_DATA		0x134	/* 0x134-0x143 only: 16 bytes (vendor data[4]) */
+#define VM_CMD_MAX_LEN		16	/* 0x144 is DSI_CKSM_OUT: never write past */
+#define MMSYS_LCM_RST_B		0x150	/* bit 0: 1 = reset released */
+#define LCD_BIAS_VPOS		0x00
+#define LCD_BIAS_VNEG		0x01
+#define LCD_BIAS_MAX		0x14	/* 4.0 V + 0.1 V * n -> 6.0 V; refuse above */
+
+enum { PANEL_ON, PANEL_OFF, PANEL_FAILED };
+static const char * const panel_state_names[] = { "on", "off", "failed" };
+
+static DEFINE_MUTEX(panel_lock);
+static struct geminipda_drm_device *panel_sdev;	/* under panel_lock */
+
+static bool panel_suspend;
+module_param(panel_suspend, bool, 0644);
+MODULE_PARM_DESC(panel_suspend,
+	"Stock panel off in system suspend, full re-init in resume (default off until tested)");
+
+static unsigned int panel_guard_ms = 6000;
+module_param(panel_guard_ms, uint, 0644);
+MODULE_PARM_DESC(panel_guard_ms,
+	"Force the panel safe-off if \"on\" takes longer than this after bias on (ms)");
+
+static unsigned int stat_panel_on_ms;	/* duration of the last "on" */
+module_param(stat_panel_on_ms, uint, 0444);
+static int stat_panel_err;		/* last error (0 = none) */
+module_param(stat_panel_err, int, 0444);
+static unsigned int stat_panel_err_cmd;	/* init table index that failed */
+module_param(stat_panel_err_cmd, uint, 0444);
+static unsigned int stat_panel_cycles;	/* successful "on"s */
+module_param(stat_panel_cycles, uint, 0444);
+
+/* Panel lit (or panel-pm not in use): the backlight may be on. */
+static bool geminipda_panel_lit(struct geminipda_drm_device *sdev)
+{
+	return !sdev->panel_ok || READ_ONCE(sdev->panel_state) == PANEL_ON;
+}
+
+/* Safe state: reset held, bias off (stock order). Atomic-safe. */
+static void geminipda_panel_hw_off(struct geminipda_drm_device *sdev)
+{
+	regmap_update_bits(sdev->mmsys, MMSYS_LCM_RST_B, BIT(0), 0);
+	gpiod_set_value(sdev->enn, 0);
+	gpiod_set_value(sdev->enp, 0);
+}
+
+static enum hrtimer_restart geminipda_panel_guard_fn(struct hrtimer *t)
+{
+	struct geminipda_drm_device *sdev =
+		container_of(t, struct geminipda_drm_device, panel_guard);
+
+	WRITE_ONCE(sdev->panel_abort, true);
+	geminipda_panel_hw_off(sdev);
+	return HRTIMER_NORESTART;
+}
+
+static void geminipda_panel_reset(struct geminipda_drm_device *sdev, bool release)
+{
+	regmap_update_bits(sdev->mmsys, MMSYS_LCM_RST_B, BIT(0), release ? 1 : 0);
+}
+
+/* LK's DSI0 state: running, sync-pulse video, VM_CMD slot enabled. */
+static bool geminipda_panel_dsi_ready(struct geminipda_drm_device *sdev)
+{
+	return readl(sdev->dsi + DSI_MODE_CTRL) == 1 &&
+	       (readl(sdev->dsi + DSI_START) & DSI_START_RUN) &&
+	       (readl(sdev->dsi + DSI_VM_CMD_CON) & VM_CMD_EN_VFP) == VM_CMD_EN_VFP;
+}
+
+/*
+ * One packet through the video-mode command slot (vendor ddp_dsi.c
+ * DSI_set_cmdq_V2, video branch).  d[0] < 0xB0: DCS 0x05/0x15/0x39;
+ * d[0] >= 0xB0: generic 0x13/0x23/0x29 (by length 1 / 2 / > 2).  The
+ * packet goes out in the next vertical front porch.
+ */
+static int geminipda_panel_send(struct geminipda_drm_device *sdev,
+				const u8 *d, unsigned int len)
+{
+	void __iomem *dsi = sdev->dsi;
+	bool generic = d[0] >= 0xb0;
+	u32 con, st, start;
+	unsigned int i;
+	int ret;
+
+	if (READ_ONCE(sdev->panel_abort))
+		return -ECANCELED;
+	if (len < 1 || len > VM_CMD_MAX_LEN)
+		return -EINVAL;
+
+	st = readl(dsi + DSI_INTSTA);
+	if (st & DSI_INTSTA_VM_CMD_DONE)
+		writel(st & ~DSI_INTSTA_VM_CMD_DONE, dsi + DSI_INTSTA);
+
+	con = readl(dsi + DSI_VM_CMD_CON) & VM_CMD_KEEP;
+	if (len <= 2) {
+		u32 id = generic ? (len == 1 ? 0x13 : 0x23) : (len == 1 ? 0x05 : 0x15);
+
+		con |= id << 8 | (u32)d[0] << 16 | (u32)(len == 2 ? d[1] : 0) << 24;
+	} else {
+		u8 buf[VM_CMD_MAX_LEN] = { 0 };
+
+		memcpy(buf, d, len);
+		for (i = 0; i < DIV_ROUND_UP(len, 4); i++)
+			writel(get_unaligned_le32(buf + 4 * i),
+			       dsi + DSI_VM_CMD_DATA + 4 * i);
+		/* word count = len (CM_DATA_0), high byte (CM_DATA_1) = 0 */
+		con |= VM_CMD_LONG_PKT | (generic ? 0x29 : 0x39) << 8 | len << 16;
+	}
+	writel(con, dsi + DSI_VM_CMD_CON);
+
+	start = readl(dsi + DSI_START);
+	writel(start & ~DSI_START_VM_CMD, dsi + DSI_START);
+	writel(start | DSI_START_VM_CMD, dsi + DSI_START);
+
+	ret = readl_poll_timeout(dsi + DSI_INTSTA, st,
+				 st & DSI_INTSTA_VM_CMD_DONE, 100, 100000);
+	if (ret)
+		return -ETIMEDOUT;
+	writel(st & ~DSI_INTSTA_VM_CMD_DONE, dsi + DSI_INTSTA);
+	return 0;
+}
+
+static int geminipda_panel_send1(struct geminipda_drm_device *sdev, u8 cmd)
+{
+	return geminipda_panel_send(sdev, &cmd, 1);
+}
+
+/* Stock lcm_suspend. Always ends in the safe state. Under panel_lock. */
+static int geminipda_panel_off(struct geminipda_drm_device *sdev)
+{
+	struct device *dev = sdev->dev.dev;
+	int ret = 0;
+
+	if (sdev->panel_state != PANEL_ON)
+		return 0;	/* OFF/FAILED: already in the safe state */
+
+	geminipda_drm_set_backlight(false);
+	WRITE_ONCE(sdev->panel_abort, false);
+	if (geminipda_panel_dsi_ready(sdev)) {
+		ret = geminipda_panel_send1(sdev, 0x28);
+		msleep(50);
+		if (!ret)
+			ret = geminipda_panel_send1(sdev, 0x10);
+		msleep(120 + 10);
+	} else {
+		ret = -EIO;
+	}
+	geminipda_panel_hw_off(sdev);
+	WRITE_ONCE(sdev->panel_state, PANEL_OFF);
+	if (ret)	/* the panel is unbiased and in reset either way */
+		dev_warn(dev, "panel off: DCS 0x28/0x10 not confirmed (%d), bias off anyway\n", ret);
+	else
+		dev_info(dev, "panel off\n");
+	return 0;
+}
+
+/* Stock lcm_resume, with the safeguards above. Under panel_lock. */
+static int geminipda_panel_on(struct geminipda_drm_device *sdev)
+{
+	struct device *dev = sdev->dev.dev;
+	ktime_t t0 = ktime_get();
+	unsigned int i = 0;
+	int ret, v;
+
+	if (sdev->panel_state == PANEL_ON)
+		return 0;
+	if (!geminipda_panel_dsi_ready(sdev)) {
+		dev_err(dev, "panel on refused: DSI0 not in LK's video mode (MODE %#x START %#x VM_CMD_CON %#x)\n",
+			readl(sdev->dsi + DSI_MODE_CTRL), readl(sdev->dsi + DSI_START),
+			readl(sdev->dsi + DSI_VM_CMD_CON));
+		ret = -EIO;
+		goto fail;
+	}
+
+	WRITE_ONCE(sdev->panel_abort, false);
+	geminipda_panel_reset(sdev, false);
+	gpiod_set_value(sdev->enp, 1);
+	gpiod_set_value(sdev->enn, 1);
+	hrtimer_start(&sdev->panel_guard, ms_to_ktime(panel_guard_ms), HRTIMER_MODE_REL);
+	msleep(20);
+
+	/* lp3101_poweron(): VPOS/VNEG, LK's values, read back */
+	ret = i2c_smbus_write_byte_data(sdev->bias, LCD_BIAS_VPOS, sdev->bias_vpos);
+	if (!ret)
+		ret = i2c_smbus_write_byte_data(sdev->bias, LCD_BIAS_VNEG, sdev->bias_vneg);
+	if (ret)
+		goto fail;
+	v = i2c_smbus_read_byte_data(sdev->bias, LCD_BIAS_VPOS);
+	ret = i2c_smbus_read_byte_data(sdev->bias, LCD_BIAS_VNEG);
+	if (v < 0 || ret < 0 || v != sdev->bias_vpos || ret != sdev->bias_vneg) {
+		dev_err(dev, "panel on: bias read-back %d/%d, wanted %#x/%#x\n",
+			v, ret, sdev->bias_vpos, sdev->bias_vneg);
+		ret = -EIO;
+		goto fail;
+	}
+
+	geminipda_panel_reset(sdev, true);
+	msleep(10);
+	geminipda_panel_reset(sdev, false);
+	msleep(10);
+	geminipda_panel_reset(sdev, true);
+	msleep(20);
+
+	for (i = 0; i < ARRAY_SIZE(ssd2092_init); i++) {
+		ret = geminipda_panel_send(sdev, ssd2092_init[i].d, ssd2092_init[i].len);
+		if (ret)
+			goto fail;
+		if (ssd2092_init[i].delay_ms)
+			msleep(ssd2092_init[i].delay_ms);
+	}
+
+	hrtimer_cancel(&sdev->panel_guard);
+	if (READ_ONCE(sdev->panel_abort)) {
+		ret = -ETIMEDOUT;
+		goto fail;
+	}
+
+	WRITE_ONCE(sdev->panel_state, PANEL_ON);
+	stat_panel_on_ms = ktime_ms_delta(ktime_get(), t0);
+	stat_panel_err = 0;
+	stat_panel_cycles++;
+	dev_info(dev, "panel on (%u ms)\n", stat_panel_on_ms);
+	if (READ_ONCE(sdev->crtc_on))
+		geminipda_drm_set_backlight(true);
+	return 0;
+
+fail:
+	hrtimer_cancel(&sdev->panel_guard);
+	geminipda_panel_hw_off(sdev);
+	WRITE_ONCE(sdev->panel_state, PANEL_FAILED);
+	if (READ_ONCE(sdev->panel_abort))
+		ret = -ETIMEDOUT;
+	stat_panel_err = ret;
+	stat_panel_err_cmd = i;
+	dev_err(dev, "panel on FAILED (%d at init step %u): left off (reset held, bias off); write \"on\" to retry\n",
+		ret, i);
+	return ret;
+}
+
+/* /sys/module/geminipda_drm/parameters/panel: read state, write off/on */
+static int geminipda_panel_param_set(const char *val, const struct kernel_param *kp)
+{
+	int ret;
+
+	mutex_lock(&panel_lock);
+	if (!panel_sdev || !panel_sdev->panel_ok)
+		ret = -ENODEV;
+	else if (sysfs_streq(val, "off"))
+		ret = geminipda_panel_off(panel_sdev);
+	else if (sysfs_streq(val, "on"))
+		ret = geminipda_panel_on(panel_sdev);
+	else
+		ret = -EINVAL;
+	mutex_unlock(&panel_lock);
+	return ret;
+}
+
+static int geminipda_panel_param_get(char *buf, const struct kernel_param *kp)
+{
+	const char *s = "unavailable";
+
+	mutex_lock(&panel_lock);
+	if (panel_sdev && panel_sdev->panel_ok)
+		s = panel_state_names[panel_sdev->panel_state];
+	mutex_unlock(&panel_lock);
+	return scnprintf(buf, PAGE_SIZE, "%s\n", s);
+}
+
+static const struct kernel_param_ops geminipda_panel_param_ops = {
+	.set = geminipda_panel_param_set,
+	.get = geminipda_panel_param_get,
+};
+module_param_cb(panel, &geminipda_panel_param_ops, NULL, 0644);
+MODULE_PARM_DESC(panel, "Panel power: read on/off/failed/unavailable; write off or on (stock sequence)");
+
+/*
+ * Probe: find the DSI0 registers, MMSYS (reset), the bias chip and the two
+ * bias GPIOs, and check LK left everything as expected.  Reads only; any
+ * surprise leaves panel-pm unavailable and the panel exactly as LK left it.
+ */
+static void geminipda_panel_init(struct geminipda_drm_device *sdev)
+{
+	struct device *dev = sdev->dev.dev;
+	struct device_node *np;
+	u32 rst = 0;
+	unsigned int i;
+	int vpos, vneg;
+
+	sdev->panel_state = PANEL_ON;
+	hrtimer_setup(&sdev->panel_guard, geminipda_panel_guard_fn,
+		      CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+
+	np = of_parse_phandle(dev->of_node, "mediatek,dsi", 0);
+	if (!np) {
+		dev_info(dev, "panel-pm: no mediatek,dsi in DT, unavailable\n");
+		return;
+	}
+	sdev->dsi = devm_of_iomap(dev, np, 0, NULL);
+	of_node_put(np);
+	if (IS_ERR(sdev->dsi)) {
+		dev_warn(dev, "panel-pm: dsi0 map failed (%ld)\n", PTR_ERR(sdev->dsi));
+		sdev->dsi = NULL;
+		return;
+	}
+
+	sdev->mmsys = syscon_regmap_lookup_by_phandle(dev->of_node, "mediatek,mmsys");
+	if (IS_ERR(sdev->mmsys)) {
+		dev_warn(dev, "panel-pm: mmsys syscon missing (%ld)\n", PTR_ERR(sdev->mmsys));
+		return;
+	}
+
+	np = of_parse_phandle(dev->of_node, "mediatek,lcd-bias", 0);
+	sdev->bias = np ? of_find_i2c_device_by_node(np) : NULL;
+	of_node_put(np);
+	if (!sdev->bias) {
+		dev_warn(dev, "panel-pm: lcd bias I2C client not found\n");
+		return;
+	}
+
+	/* GPIOD_ASIS: nothing is driven here */
+	sdev->enp = devm_gpiod_get_optional(dev, "enp", GPIOD_ASIS);
+	sdev->enn = devm_gpiod_get_optional(dev, "enn", GPIOD_ASIS);
+	if (IS_ERR_OR_NULL(sdev->enp) || IS_ERR_OR_NULL(sdev->enn)) {
+		dev_warn(dev, "panel-pm: enp/enn GPIOs missing\n");
+		goto put_bias;
+	}
+	if (gpiod_cansleep(sdev->enp) || gpiod_cansleep(sdev->enn) ||
+	    gpiod_get_direction(sdev->enp) != 0 || gpiod_get_direction(sdev->enn) != 0 ||
+	    gpiod_get_value(sdev->enp) != 1 || gpiod_get_value(sdev->enn) != 1) {
+		dev_warn(dev, "panel-pm: ENP/ENN not LK's output-high (enp dir %d val %d, enn dir %d val %d)\n",
+			 gpiod_get_direction(sdev->enp), gpiod_get_value(sdev->enp),
+			 gpiod_get_direction(sdev->enn), gpiod_get_value(sdev->enn));
+		goto put_bias;
+	}
+
+	regmap_read(sdev->mmsys, MMSYS_LCM_RST_B, &rst);
+	vpos = i2c_smbus_read_byte_data(sdev->bias, LCD_BIAS_VPOS);
+	vneg = i2c_smbus_read_byte_data(sdev->bias, LCD_BIAS_VNEG);
+	dev_info(dev, "panel-pm: LK state: LCM_RST_B %#x, bias VPOS %#x VNEG %#x, DSI0 MODE %#x START %#x VM_CMD_CON %#x\n",
+		 rst, vpos, vneg, readl(sdev->dsi + DSI_MODE_CTRL),
+		 readl(sdev->dsi + DSI_START), readl(sdev->dsi + DSI_VM_CMD_CON));
+	if (!(rst & BIT(0)) || vpos <= 0 || vpos > LCD_BIAS_MAX ||
+	    vneg <= 0 || vneg > LCD_BIAS_MAX || !geminipda_panel_dsi_ready(sdev)) {
+		dev_warn(dev, "panel-pm: LK state not as expected, unavailable\n");
+		goto put_bias;
+	}
+	sdev->bias_vpos = vpos;
+	sdev->bias_vneg = vneg;
+
+	/* every init packet must fit the 16-byte slot: checked before any bias-on */
+	for (i = 0; i < ARRAY_SIZE(ssd2092_init); i++) {
+		if (ssd2092_init[i].len < 1 || ssd2092_init[i].len > VM_CMD_MAX_LEN) {
+			dev_err(dev, "panel-pm: init entry %u has length %u (max %u), unavailable\n",
+				i, ssd2092_init[i].len, VM_CMD_MAX_LEN);
+			goto put_bias;
+		}
+	}
+
+	sdev->panel_ok = true;
+	mutex_lock(&panel_lock);
+	panel_sdev = sdev;
+	mutex_unlock(&panel_lock);
+	dev_info(dev, "panel-pm: ready (panel_suspend=%d)\n", panel_suspend);
+	return;
+
+put_bias:
+	put_device(&sdev->bias->dev);
+	sdev->bias = NULL;
+}
+
+static void geminipda_panel_fini(struct geminipda_drm_device *sdev)
+{
+	mutex_lock(&panel_lock);
+	if (panel_sdev == sdev)
+		panel_sdev = NULL;
+	mutex_unlock(&panel_lock);
+	hrtimer_cancel(&sdev->panel_guard);
+	if (sdev->panel_ok && sdev->panel_state != PANEL_ON)
+		dev_warn(sdev->dev.dev, "panel-pm: leaving with the panel off (LK re-inits it at the next boot)\n");
+	if (sdev->bias)
+		put_device(&sdev->bias->dev);
+	sdev->bias = NULL;
+	sdev->panel_ok = false;
+}
+
+static void geminipda_drm_crtc_helper_atomic_enable(struct drm_crtc *crtc,
+						    struct drm_atomic_state *state)
+{
+	struct geminipda_drm_device *sdev = geminipda_drm_device_of_dev(crtc->dev);
+
+	geminipda_drm_ovl_l0(sdev, true);
+	drm_crtc_vblank_on(crtc);
+	WRITE_ONCE(sdev->crtc_on, true);
+	/* always unblank (the param may have changed while off), unless panel-pm has the panel off */
+	if (geminipda_panel_lit(sdev))
+		geminipda_drm_set_backlight(true);
+}
+
+static void geminipda_drm_crtc_helper_atomic_disable(struct drm_crtc *crtc,
+						     struct drm_atomic_state *state)
+{
+	WRITE_ONCE(geminipda_drm_device_of_dev(crtc->dev)->crtc_on, false);
+	drm_crtc_vblank_off(crtc);
+	if (READ_ONCE(blank_backlight))
+		geminipda_drm_set_backlight(false);
+	geminipda_drm_ovl_l0(geminipda_drm_device_of_dev(crtc->dev), false);
+}
+
+/*
+ * Runs after the primary plane's atomic_update (the blit), so the flip
+ * event fires on the first tick after the copy is complete.
+ */
+static void geminipda_drm_crtc_helper_atomic_flush(struct drm_crtc *crtc,
+						   struct drm_atomic_state *state)
+{
+	struct drm_pending_vblank_event *event = crtc->state->event;
+
+	if (!event)
+		return;
+	crtc->state->event = NULL;
+
+	spin_lock_irq(&crtc->dev->event_lock);
+	if (READ_ONCE(refresh_hz) && drm_crtc_vblank_get(crtc) == 0)
+		drm_crtc_arm_vblank_event(crtc, event);
+	else
+		drm_crtc_send_vblank_event(crtc, event);
+	spin_unlock_irq(&crtc->dev->event_lock);
+}
+
+/*
+ * Screen updates are performed by the primary plane's atomic_update
+ * function; disabling clears the screen in the primary plane's
+ * atomic_disable function.  CRTC enable/disable only switch the software
+ * vblank on and off.
+ */
+static const struct drm_crtc_helper_funcs geminipda_drm_crtc_helper_funcs = {
+	.mode_valid = geminipda_drm_crtc_helper_mode_valid,
+	.atomic_check = drm_crtc_helper_atomic_check,
+	.atomic_flush = geminipda_drm_crtc_helper_atomic_flush,
+	.atomic_enable = geminipda_drm_crtc_helper_atomic_enable,
+	.atomic_disable = geminipda_drm_crtc_helper_atomic_disable,
+};
+
+static const struct drm_crtc_funcs geminipda_drm_crtc_funcs = {
+	.reset = drm_atomic_helper_crtc_reset,
+	.destroy = drm_crtc_cleanup,
+	.set_config = drm_atomic_helper_set_config,
+	.page_flip = drm_atomic_helper_page_flip,
+	.atomic_duplicate_state = drm_atomic_helper_crtc_duplicate_state,
+	.atomic_destroy_state = drm_atomic_helper_crtc_destroy_state,
+	.enable_vblank = geminipda_drm_enable_vblank,
+	.disable_vblank = geminipda_drm_disable_vblank,
+	.get_vblank_timestamp = geminipda_drm_get_vblank_timestamp,
+};
+
+static const struct drm_encoder_funcs geminipda_drm_encoder_funcs = {
+	.destroy = drm_encoder_cleanup,
+};
+
+static int
+geminipda_drm_connector_helper_get_modes(struct drm_connector *connector)
+{
+	struct geminipda_drm_device *sdev = geminipda_drm_device_of_dev(connector->dev);
+
+	return drm_connector_helper_get_modes_fixed(connector, &sdev->mode);
+}
+
+static const struct drm_connector_helper_funcs geminipda_drm_connector_helper_funcs = {
+	.get_modes = geminipda_drm_connector_helper_get_modes,
+};
+
+static const struct drm_connector_funcs geminipda_drm_connector_funcs = {
+	.reset = drm_atomic_helper_connector_reset,
+	.fill_modes = drm_helper_probe_single_connector_modes,
+	.destroy = drm_connector_cleanup,
+	.atomic_duplicate_state = drm_atomic_helper_connector_duplicate_state,
+	.atomic_destroy_state = drm_atomic_helper_connector_destroy_state,
+};
+
+/*
+ * Vblank-aligned copy (hw vblank + chase): wait for RDMA0's frame-done,
+ * complete the flip with that vblank's timestamp, then let the plane update
+ * copy while the panel is still in its vertical blank.  Only for plain page
+ * flips on an active CRTC (no modeset).  Returns true when the event was
+ * consumed here.
+ */
+static bool geminipda_drm_chase(struct geminipda_drm_device *sdev,
+				struct drm_atomic_state *old_state)
+{
+	struct drm_crtc *crtc = &sdev->crtc;
+	struct drm_crtc_state *cs = drm_atomic_get_new_crtc_state(old_state, crtc);
+	struct drm_pending_vblank_event *event;
+	unsigned int line;
+
+	if (!sdev->hw || !READ_ONCE(chase) || !READ_ONCE(refresh_hz) || !cs ||
+	    !cs->active || drm_atomic_crtc_needs_modeset(cs) ||
+	    !drm_atomic_get_new_plane_state(old_state, &sdev->primary_plane))
+		return false;
+
+	drm_crtc_wait_one_vblank(crtc);
+
+	line = readl(sdev->rdma + RDMA_OUT_LINE_CNT) & 0xffff;
+	WRITE_ONCE(stat_chase_line, line);
+	if (line > stat_chase_line_max)
+		WRITE_ONCE(stat_chase_line_max, line);
+	stat_chased++;
+
+	event = cs->event;
+	if (event) {
+		cs->event = NULL;
+		spin_lock_irq(&crtc->dev->event_lock);
+		drm_crtc_send_vblank_event(crtc, event);
+		spin_unlock_irq(&crtc->dev->event_lock);
+	}
+	return true;
+}
+
+/*
+ * drm_atomic_helper_commit_tail() plus the vblank-aligned copy, minus the
+ * wait-for-vblank when refresh_hz == 0 (uncapped; see the software vblank
+ * comment) or when the flip event was already sent at the chased vblank.
+ */
+static void geminipda_drm_commit_tail(struct drm_atomic_state *old_state)
+{
+	struct drm_device *dev = old_state->dev;
+	struct geminipda_drm_device *sdev = geminipda_drm_device_of_dev(dev);
+	bool chased;
+
+	drm_atomic_helper_commit_modeset_disables(dev, old_state);
+	chased = geminipda_drm_chase(sdev, old_state);
+	drm_atomic_helper_commit_planes(dev, old_state, 0);
+	drm_atomic_helper_commit_modeset_enables(dev, old_state);
+	drm_atomic_helper_fake_vblank(old_state);
+	drm_atomic_helper_commit_hw_done(old_state);
+	if (READ_ONCE(refresh_hz) && !chased)
+		drm_atomic_helper_wait_for_vblanks(dev, old_state);
+	drm_atomic_helper_cleanup_planes(dev, old_state);
+}
+
+static const struct drm_mode_config_helper_funcs geminipda_drm_mode_config_helper_funcs = {
+	.atomic_commit_tail = geminipda_drm_commit_tail,
+};
+
+static const struct drm_mode_config_funcs geminipda_drm_mode_config_funcs = {
+	.fb_create = drm_gem_fb_create_with_dirty,
+	.atomic_check = drm_atomic_helper_check,
+	.atomic_commit = drm_atomic_helper_commit,
+};
+
+static struct drm_display_mode geminipda_drm_mode(unsigned int width,
+						  unsigned int height,
+						  unsigned int width_mm,
+						  unsigned int height_mm)
+{
+	const struct drm_display_mode mode = {
+		DRM_MODE_INIT(60, width, height, width_mm, height_mm)
+	};
+
+	return mode;
+}
+
+/*
+ * RDMA0 frame interrupt.  Before the vblank core is up (probe self-test) it
+ * only counts; afterwards it is the CRTC's vblank.
+ */
+static irqreturn_t geminipda_drm_rdma_irq(int irq, void *arg)
+{
+	struct geminipda_drm_device *sdev = arg;
+	u32 sta = readl(sdev->rdma + RDMA_INT_STATUS);
+	ktime_t now = ktime_get();
+
+	if (!(sta & BIT(vblank_irq_bit)))
+		return IRQ_NONE;
+	writel(~sta, sdev->rdma + RDMA_INT_STATUS);
+
+	WRITE_ONCE(sdev->hw_last, now);
+	stat_vblank_irqs++;
+	WRITE_ONCE(stat_irq_line, readl(sdev->rdma + RDMA_OUT_LINE_CNT) & 0xffff);
+
+	if (READ_ONCE(sdev->drm_ready)) {
+		drm_crtc_handle_vblank(&sdev->crtc);
+	} else {
+		if (!sdev->selftest_irqs++)
+			sdev->selftest_first = now;
+		/* storm guard: a frame IRQ can't come 100x in 200 ms */
+		if (sdev->selftest_irqs > 100)
+			writel(0, sdev->rdma + RDMA_INT_ENABLE);
+	}
+	return IRQ_HANDLED;
+}
+
+/*
+ * ovl-l3: is LK's layer 3 safe to switch off?  It must point into LK's vram
+ * (not at fb_base, which is the layer we draw into), fit inside it, and be
+ * transparent: every 4th pixel of every 8th row must have alpha 0 (ARGB8888
+ * little-endian, alpha = top byte; ~73k reads through the WC mapping).
+ */
+static bool geminipda_drm_ovl_l3_idle(struct geminipda_drm_device *sdev,
+				      u64 fb_base, u32 fb_size)
+{
+	struct device *dev = sdev->dev.dev;
+	u32 addr = readl(sdev->ovl + OVL_L_ADDR(OVL_L3));
+	u32 size = readl(sdev->ovl + OVL_L_SRC_SIZE(OVL_L3));
+	u32 pitch = readl(sdev->ovl + OVL_L_PITCH(OVL_L3)) & 0xffff;
+	u32 w = size & 0xffff, h = size >> 16, x, y;
+	u64 off;
+
+	if (addr == fb_base || addr < fb_base || addr >= fb_base + fb_size) {
+		dev_info(dev, "ovl0 L3 at 0x%08x is not LK's spare page: left on\n", addr);
+		return false;
+	}
+	off = addr - fb_base;
+	if (!w || !h || w * 4 > pitch || off + (u64)pitch * h > fb_size) {
+		dev_info(dev, "ovl0 L3 %ux%u pitch %u doesn't fit LK's vram: left on\n",
+			 w, h, pitch);
+		return false;
+	}
+	for (y = 0; y < h; y += 8) {
+		void __iomem *row = sdev->screen_base + off + (u64)y * pitch;
+
+		for (x = 0; x < w; x += 4) {
+			if (readl(row + x * 4) & 0xff000000) {
+				dev_info(dev, "ovl0 L3 not transparent (x %u y %u): left on\n",
+					 x, y);
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
+/*
+ * Log which OVL0 layer scans out the LK buffer (for the zero-copy work) and,
+ * with ovl_l3_off, switch off LK's transparent layer 3 (see the header).
+ */
+static void geminipda_drm_ovl_init(struct geminipda_drm_device *sdev,
+				   u64 fb_base, u32 fb_size)
+{
+	struct device *dev = sdev->dev.dev;
+	struct device_node *np = of_parse_phandle(dev->of_node, "mediatek,ovl", 0);
+	void __iomem *ovl;
+	u32 src;
+	int n;
+
+	if (!np)
+		return;
+	ovl = devm_of_iomap(dev, np, 0, NULL);
+	of_node_put(np);
+	if (IS_ERR(ovl)) {
+		dev_warn(dev, "ovl0 map failed (%ld): L3 left on\n", PTR_ERR(ovl));
+		return;
+	}
+	sdev->ovl = ovl;
+	src = readl(ovl + OVL_SRC_CON);
+	sdev->ovl_src_orig = src;
+	for (n = 0; n < 4; n++) {
+		u32 addr = readl(ovl + OVL_L_ADDR(n));
+
+		dev_info(dev, "ovl0 L%d: en=%u con=0x%08x pitch=%u addr=0x%08x%s\n",
+			 n, (src >> n) & 1, readl(ovl + OVL_L_CON(n)),
+			 readl(ovl + OVL_L_PITCH(n)) & 0xffff, addr,
+			 (addr >= fb_base && addr < fb_base + fb_size) ?
+			 " <- LK framebuffer" : "");
+	}
+
+	sdev->ovl_l0_ours = (src & BIT(0)) && readl(ovl + OVL_L_ADDR(0)) == fb_base;
+	if (!ovl_l3_off || !(src & BIT(OVL_L3)))
+		return;
+	/* Only ever turn L3 off while our layer (L0) is on and showing fb_base. */
+	if (!(src & BIT(0)) || readl(ovl + OVL_L_ADDR(0)) != fb_base) {
+		dev_info(dev, "ovl0 L0 is not LK's fb: L3 left on\n");
+		return;
+	}
+	if (!geminipda_drm_ovl_l3_idle(sdev, fb_base, fb_size))
+		return;
+	writel(src & ~BIT(OVL_L3), ovl + OVL_SRC_CON);
+	sdev->ovl_l3_cleared = true;
+	dev_info(dev, "ovl0 L3 (transparent) off: SRC_CON 0x%x -> 0x%x\n",
+		 src, readl(ovl + OVL_SRC_CON));
+}
+
+/* Put LK's SRC_CON back (remove / shutdown). */
+static void geminipda_drm_ovl_fini(struct geminipda_drm_device *sdev)
+{
+	geminipda_drm_ovl_l0(sdev, true);	/* blank-l0: leave LK's layer on */
+	if (!sdev->ovl_l3_cleared)
+		return;
+	writel(readl(sdev->ovl + OVL_SRC_CON) | BIT(OVL_L3),
+	       sdev->ovl + OVL_SRC_CON);
+	sdev->ovl_l3_cleared = false;
+}
+
+/*
+ * Map RDMA0 from the mediatek,rdma phandle, take its interrupt and check it
+ * ticks at a plausible frame rate.  Any failure leaves sdev->hw false (the
+ * software vblank is used) and RDMA0 INT_ENABLE as it was.
+ */
+static void geminipda_drm_hw_vblank_init(struct geminipda_drm_device *sdev)
+{
+	struct device *dev = sdev->dev.dev;
+	struct device_node *np;
+	u32 con, bit;
+	unsigned int n, period_us = 0;
+	int ret;
+
+	if (!hw_vblank || vblank_irq_bit > 5)
+		return;
+	np = of_parse_phandle(dev->of_node, "mediatek,rdma", 0);
+	if (!np) {
+		dev_info(dev, "no mediatek,rdma in DT: software vblank\n");
+		return;
+	}
+	sdev->rdma = devm_of_iomap(dev, np, 0, NULL);
+	sdev->rdma_irq = irq_of_parse_and_map(np, 0);
+	of_node_put(np);
+	if (IS_ERR(sdev->rdma) || !sdev->rdma_irq) {
+		dev_warn(dev, "rdma0 map/irq failed: software vblank\n");
+		sdev->rdma = NULL;
+		return;
+	}
+
+	con = readl(sdev->rdma + RDMA_GLOBAL_CON);
+	sdev->rdma_inten_orig = readl(sdev->rdma + RDMA_INT_ENABLE);
+	dev_info(dev, "rdma0: global_con=0x%08x size=%ux%u int_en=0x%x line=%u\n",
+		 con, readl(sdev->rdma + RDMA_SIZE_CON_0) & 0x1fff,
+		 readl(sdev->rdma + RDMA_SIZE_CON_1) & 0xfffff,
+		 sdev->rdma_inten_orig,
+		 readl(sdev->rdma + RDMA_OUT_LINE_CNT) & 0xffff);
+	if (!(con & 1)) {
+		dev_warn(dev, "rdma0 not running: software vblank\n");
+		return;
+	}
+
+	bit = BIT(vblank_irq_bit);
+	/* all sources off and acknowledged before the line is requested */
+	writel(0, sdev->rdma + RDMA_INT_ENABLE);
+	writel(0, sdev->rdma + RDMA_INT_STATUS);
+	ret = devm_request_irq(dev, sdev->rdma_irq, geminipda_drm_rdma_irq, 0,
+			       "geminipda-drm-vblank", sdev);
+	if (ret) {
+		dev_warn(dev, "request_irq(%d): %d: software vblank\n",
+			 sdev->rdma_irq, ret);
+		return;
+	}
+
+	/* Self-test: ~200 ms of frame interrupts. */
+	writel(bit, sdev->rdma + RDMA_INT_ENABLE);
+	msleep(200);
+	writel(0, sdev->rdma + RDMA_INT_ENABLE);
+	n = READ_ONCE(sdev->selftest_irqs);
+	if (n > 1)
+		period_us = div_u64(ktime_us_delta(READ_ONCE(sdev->hw_last),
+						   sdev->selftest_first), n - 1);
+	stat_hw_period_us = period_us;
+
+	if (n < 5 || n > 30 || period_us < 8000 || period_us > 34000) {
+		dev_warn(dev, "rdma0 bit %u self-test: %u irqs in 200 ms (period %u us): software vblank\n",
+			 vblank_irq_bit, n, period_us);
+		devm_free_irq(dev, sdev->rdma_irq, sdev);
+		return;
+	}
+
+	sdev->hw = true;
+	dev_info(dev, "hardware vblank: rdma0 bit %u, %u irqs in 200 ms, period %u us (%u.%02u Hz), line at irq %u\n",
+		 vblank_irq_bit, n, period_us, 1000000 / period_us,
+		 (100000000 / period_us) % 100, stat_irq_line);
+}
+
+static void geminipda_drm_hw_vblank_fini(struct geminipda_drm_device *sdev)
+{
+	if (!sdev->hw)
+		return;
+	WRITE_ONCE(sdev->drm_ready, false);
+	/*
+	 * Not LK's 0x3f: the IRQ stays requested until devm teardown, and
+	 * with nobody handling the line afterwards the sources are unused.
+	 */
+	writel(0, sdev->rdma + RDMA_INT_ENABLE);
+}
+
+static struct geminipda_drm_device *
+geminipda_drm_device_create(struct drm_driver *drv, struct platform_device *pdev)
+{
+	struct geminipda_drm_device *sdev;
+	struct drm_device *dev;
+	struct drm_plane *primary_plane;
+	struct drm_crtc *crtc;
+	struct drm_encoder *encoder;
+	struct drm_connector *connector;
+	const struct drm_format_info *format;
+	u64 fb_base;
+	u32 fb_size;
+	unsigned long max_width, max_height;
+	size_t nformats;
+	int ret;
+
+	sdev = devm_drm_dev_alloc(&pdev->dev, drv, struct geminipda_drm_device, dev);
+	if (IS_ERR(sdev))
+		return ERR_CAST(sdev);
+	dev = &sdev->dev;
+	platform_set_drvdata(pdev, sdev);
+
+	/*
+	 * 64-bit DMA mask for geminipda_drm_sync_range_for_cpu(): RAM runs
+	 * to 0x140000000, and the OF default (32-bit) would bounce shmem
+	 * pages above 4 GiB through swiotlb (from 509bd9e).
+	 */
+	ret = dma_set_mask_and_coherent(&pdev->dev, DMA_BIT_MASK(64));
+	if (ret)
+		drm_warn(dev, "no 64-bit DMA mask (%d); GPU frames may show stale pixels\n", ret);
+
+	/* --- Hardware settings ------------------------------------- */
+	ret = geminipda_drm_get_geometry(&fb_base, &fb_size);
+	if (ret) {
+		drm_err(dev, "no LK framebuffer geometry in /chosen\n");
+		return ERR_PTR(ret);
+	}
+
+	/* Sanity: the framebuffer must live inside DRAM. */
+	if (!fb_base || fb_base < 0x40000000ULL ||
+	    fb_base + fb_size > 0x140000000ULL) {
+		drm_err(dev, "implausible LK framebuffer 0x%llx+0x%x\n",
+			fb_base, fb_size);
+		return ERR_PTR(-ENODEV);
+	}
+
+	format = drm_format_info(GEMINIPDA_DRM_FORMAT);
+	if (!format)
+		return ERR_PTR(-EINVAL);
+
+	sdev->pitch = GEMINIPDA_DRM_PITCH;
+	if ((u64)sdev->pitch * GEMINIPDA_DRM_HEIGHT > fb_size) {
+		drm_err(dev, "framebuffer too small for 1080x2160x32 (%u bytes)\n",
+			fb_size);
+		return ERR_PTR(-EINVAL);
+	}
+
+	sdev->mode = geminipda_drm_mode(GEMINIPDA_DRM_WIDTH,
+					GEMINIPDA_DRM_HEIGHT,
+					GEMINIPDA_DRM_WIDTH_MM,
+					GEMINIPDA_DRM_HEIGHT_MM);
+	sdev->format = format;
+
+	drm_dbg(dev, "display mode={" DRM_MODE_FMT "}\n", DRM_MODE_ARG(&sdev->mode));
+	drm_dbg(dev, "framebuffer 0x%llx+0x%x, stride=%u bytes\n",
+		fb_base, fb_size, sdev->pitch);
+
+	/* --- Scanout memory ---------------------------------------- */
+	/*
+	 * [port 6.18] simpledrm (simple-framebuffer node) holds this buffer
+	 * until here; hand it over through the aperture API, as any native
+	 * driver replacing a firmware framebuffer does. Then a plain
+	 * ioremap_wc of LK's buffer.
+	 */
+	ret = aperture_remove_conflicting_devices(fb_base, fb_size, DRIVER_NAME);
+	if (ret)
+		return ERR_PTR(ret);
+	sdev->screen_base = devm_ioremap_wc(dev->dev, fb_base, fb_size);
+	if (!sdev->screen_base)
+		return ERR_PTR(-ENOMEM);
+
+	/* --- Modesetting ------------------------------------------- */
+	ret = drmm_mode_config_init(dev);
+	if (ret)
+		return ERR_PTR(ret);
+
+	max_width = max_t(unsigned long, GEMINIPDA_DRM_WIDTH, DRM_SHADOW_PLANE_MAX_WIDTH);
+	max_height = max_t(unsigned long, GEMINIPDA_DRM_HEIGHT, DRM_SHADOW_PLANE_MAX_HEIGHT);
+
+	dev->mode_config.min_width = GEMINIPDA_DRM_WIDTH;
+	dev->mode_config.max_width = max_width;
+	dev->mode_config.min_height = GEMINIPDA_DRM_HEIGHT;
+	dev->mode_config.max_height = max_height;
+	dev->mode_config.preferred_depth = format->depth;
+	dev->mode_config.funcs = &geminipda_drm_mode_config_funcs;
+	dev->mode_config.helper_private = &geminipda_drm_mode_config_helper_funcs;
+
+	/* Primary plane */
+	/*
+	 * [port 6.18] drm_fb_build_fourcc_list() is gone. For the native
+	 * ARGB8888 it returned XRGB8888 only (alpha stripped on a primary
+	 * plane); keep exactly that (see the alpha note in the header).
+	 */
+	sdev->formats[0] = DRM_FORMAT_XRGB8888;
+	nformats = 1;
+
+	primary_plane = &sdev->primary_plane;
+	ret = drm_universal_plane_init(dev, primary_plane, 0,
+				       &geminipda_drm_primary_plane_funcs,
+				       sdev->formats, nformats,
+				       geminipda_drm_primary_plane_format_modifiers,
+				       DRM_PLANE_TYPE_PRIMARY, NULL);
+	if (ret)
+		return ERR_PTR(ret);
+	drm_plane_helper_add(primary_plane, &geminipda_drm_primary_plane_helper_funcs);
+	drm_plane_enable_fb_damage_clips(primary_plane);
+
+	/* CRTC */
+	crtc = &sdev->crtc;
+	ret = drm_crtc_init_with_planes(dev, crtc, primary_plane, NULL,
+					&geminipda_drm_crtc_funcs, NULL);
+	if (ret)
+		return ERR_PTR(ret);
+	drm_crtc_helper_add(crtc, &geminipda_drm_crtc_helper_funcs);
+
+	/* Encoder */
+	encoder = &sdev->encoder;
+	ret = drm_encoder_init(dev, encoder, &geminipda_drm_encoder_funcs,
+			       DRM_MODE_ENCODER_DSI, NULL);
+	if (ret)
+		return ERR_PTR(ret);
+	encoder->possible_crtcs = drm_crtc_mask(crtc);
+
+	/* Connector */
+	connector = &sdev->connector;
+	ret = drm_connector_init(dev, connector, &geminipda_drm_connector_funcs,
+				 DRM_MODE_CONNECTOR_DSI);
+	if (ret)
+		return ERR_PTR(ret);
+	drm_connector_helper_add(connector, &geminipda_drm_connector_helper_funcs);
+
+	ret = drm_connector_set_panel_orientation(connector, panel_orientation);
+	if (ret) {
+		drm_err(dev, "failed to set panel orientation: %d\n", ret);
+		return ERR_PTR(ret);
+	}
+
+	ret = drm_connector_attach_encoder(connector, encoder);
+	if (ret)
+		return ERR_PTR(ret);
+
+	/* Software vblank: one CRTC, timer armed by enable_vblank. */
+	hrtimer_setup(&sdev->vblank_timer, geminipda_drm_vblank_tick,
+		      CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+	ret = drm_vblank_init(dev, 1);
+	if (ret)
+		return ERR_PTR(ret);
+
+	/* Hardware vblank from RDMA0 if the DT wires it (falls back above). */
+	geminipda_drm_ovl_init(sdev, fb_base, fb_size);
+	geminipda_drm_hw_vblank_init(sdev);
+	geminipda_panel_init(sdev);
+	WRITE_ONCE(sdev->drm_ready, true);
+
+	drm_mode_config_reset(dev);
+
+	return sdev;
+}
+
+DEFINE_DRM_GEM_FOPS(geminipda_drm_fops);
+
+static struct drm_driver geminipda_drm_driver = {
+	DRM_GEM_SHMEM_DRIVER_OPS,
+	.name			= DRIVER_NAME,
+	.desc			= DRIVER_DESC,
+	.major			= DRIVER_MAJOR,
+	.minor			= DRIVER_MINOR,
+	.driver_features	= DRIVER_ATOMIC | DRIVER_GEM | DRIVER_MODESET,
+	.fops			= &geminipda_drm_fops,
+	DRM_FBDEV_SHMEM_DRIVER_OPS,
+};
+
+static int geminipda_drm_probe(struct platform_device *pdev)
+{
+	struct geminipda_drm_device *sdev;
+	struct drm_device *dev;
+	int ret;
+
+	sdev = geminipda_drm_device_create(&geminipda_drm_driver, pdev);
+	if (IS_ERR(sdev))
+		return PTR_ERR(sdev);
+	dev = &sdev->dev;
+
+	ret = drm_dev_register(dev, 0);
+	if (ret) {
+		geminipda_panel_fini(sdev);
+		return ret;
+	}
+
+	/*
+	 * [port 6.18] fbdev emulation is the text console here (no
+	 * geminipda-fb); its client restores the display when the last
+	 * DRM master exits, which replaces the 6.6 lastclose handback.
+	 */
+	drm_client_setup(dev, NULL);
+
+	return 0;
+}
+
+static void geminipda_drm_remove(struct platform_device *pdev)
+{
+	struct geminipda_drm_device *sdev = platform_get_drvdata(pdev);
+	struct drm_device *dev = &sdev->dev;
+
+	drm_dev_unplug(dev);
+	drm_atomic_helper_shutdown(dev);
+	geminipda_panel_fini(sdev);
+	geminipda_drm_hw_vblank_fini(sdev);
+	geminipda_drm_ovl_fini(sdev);
+	sdev->vblank_on = false;
+	hrtimer_cancel(&sdev->vblank_timer);
+
+}
+
+static void geminipda_drm_shutdown(struct platform_device *pdev)
+{
+	struct geminipda_drm_device *sdev = platform_get_drvdata(pdev);
+
+	drm_atomic_helper_shutdown(&sdev->dev);
+	geminipda_panel_fini(sdev);
+	geminipda_drm_hw_vblank_fini(sdev);
+	geminipda_drm_ovl_fini(sdev);
+	sdev->vblank_on = false;
+	hrtimer_cancel(&sdev->vblank_timer);
+}
+
+/*
+ * panel-pm in system suspend (panel_suspend=1): stock lcm_suspend before
+ * the SoC sleeps, so the panel is unbiased for the whole sleep (and through
+ * a hang); full re-init on resume, only if it was on before.  Never fails
+ * suspend/resume: off always ends in the safe state, a failed on stays dark.
+ */
+static int geminipda_drm_pm_suspend(struct device *dev)
+{
+	struct geminipda_drm_device *sdev = dev_get_drvdata(dev);
+
+	mutex_lock(&panel_lock);
+	sdev->panel_resume_on = false;
+	if (READ_ONCE(panel_suspend) && sdev->panel_ok &&
+	    sdev->panel_state == PANEL_ON) {
+		geminipda_panel_off(sdev);
+		sdev->panel_resume_on = true;
+	}
+	mutex_unlock(&panel_lock);
+	return 0;
+}
+
+static int geminipda_drm_pm_resume(struct device *dev)
+{
+	struct geminipda_drm_device *sdev = dev_get_drvdata(dev);
+
+	mutex_lock(&panel_lock);
+	if (sdev->panel_resume_on) {
+		sdev->panel_resume_on = false;
+		geminipda_panel_on(sdev);
+	}
+	mutex_unlock(&panel_lock);
+	return 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(geminipda_drm_pm_ops,
+				geminipda_drm_pm_suspend, geminipda_drm_pm_resume);
+
+static const struct of_device_id geminipda_drm_of_match[] = {
+	{ .compatible = "planet,geminipda-drm" },
+	{ /* sentinel */ }
+};
+MODULE_DEVICE_TABLE(of, geminipda_drm_of_match);
+
+static struct platform_driver geminipda_drm_platform_driver = {
+	.driver = {
+		.name = DRIVER_NAME,
+		.of_match_table = geminipda_drm_of_match,
+		.pm = pm_sleep_ptr(&geminipda_drm_pm_ops),
+	},
+	.probe = geminipda_drm_probe,
+	.remove = geminipda_drm_remove,
+	.shutdown = geminipda_drm_shutdown,
+};
+module_platform_driver(geminipda_drm_platform_driver);
+
+MODULE_AUTHOR("gemini-nixos");
+MODULE_DESCRIPTION(DRIVER_DESC);
+MODULE_LICENSE("GPL");
+MODULE_ALIAS("platform:" DRIVER_NAME);

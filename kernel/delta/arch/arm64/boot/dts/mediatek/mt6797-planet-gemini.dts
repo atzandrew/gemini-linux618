@@ -686,3 +686,30 @@
 		power-domains = <&scpsys MT6797_POWER_DOMAIN_MFG>;
 	};
 };
+
+/ {
+	/*
+	 * [D1] RDMA0 (stock dispsys reg 0x1400f000, IRQ SPI 217,
+	 * mt6797.dtsi:3103/3131): register window + frame-done interrupt for
+	 * geminipda-drm's hardware vblank. No compatible: no driver binds.
+	 */
+	disp_rdma0: rdma@1400f000 {
+		reg = <0 0x1400f000 0 0x1000>;
+		interrupts = <GIC_SPI 217 IRQ_TYPE_LEVEL_LOW>;
+	};
+
+	/*
+	 * [D1] geminipda-drm (gemini-nixos, on glass): KMS on LK's buffer
+	 * (copy into it per commit), RDMA0 frame-done as vblank, OVL0
+	 * transparent layer 3 off, layer 0 off while blanked. Writes only
+	 * RDMA0 INT_ENABLE/INT_STATUS and OVL0 SRC_CON bits 0 and 3.
+	 * No mediatek,dsi / lcd-bias / enp / enn: panel-pm stays off
+	 * (rule 4). Takes LK's buffer over from simpledrm.
+	 */
+	display {
+		compatible = "planet,geminipda-drm";
+		power-domains = <&scpsys MT6797_POWER_DOMAIN_MM>;
+		mediatek,rdma = <&disp_rdma0>;
+		mediatek,ovl = <&ovl0>;
+	};
+};
