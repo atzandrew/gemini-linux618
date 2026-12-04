@@ -514,3 +514,27 @@ Pre-flash check (eMMC = root disk; DT + driver, no config change):
   initramfs (USB shell) or no root; way back = flash i2a-boot.img.
 - Pass: mmc0 HS200 192 MHz, emmc-check.sh 1024 3 = PASS (no mismatch, 0
   retunes, 0 bus errors in the run), over at least two boots.
+- h1 booted (e84a7ae): mmc0 HS200 192 MHz; init tuning CMD 3ffffbff ->
+  20, DAT fff80fff -> 25 (widest window); emmc-check.sh 1024 3: PASS,
+  3x INTEGRITY OK, 0 retunes / 0 bus errors in the run; read 125 MB/s,
+  write 97-107 MB/s (HS52 on i2a: 41 / 39 MB/s). Second boot pending.
+
+## 2026-12-04 rb1: reboot that self-boots
+
+- `sudo reboot` and Ctrl+Alt+Del (systemd reboot.target) leave the unit
+  dead: no LK, power key dead, power + side hold (twice) needed. Mainline
+  mtk_wdt_restart only clears IRQ_EN and hits SWRST; the 6.6 port hit the
+  same and fixed it with LK's mtk_wdt_reset() sequence (gemini-nixos
+  mt6797-power.c, on glass 2026-09-10).
+- Delta mtk_wdt.c, "mediatek,mt6797-wdt" only: restart reloads the
+  counter, sets mode = KEY | EXRST_EN | AUTO_START (LK "bypass power key")
+  with EN/IRQ/DUAL cleared, waits 100 us, then SWRST. Built on h1.
+
+Pre-flash check (rule 5: watchdog/reset path):
+- Changes only the restart handler (runs after systemd has unmounted
+  everything). Boot, watchdog feeding, timeout, panic path untouched:
+  panic=0 still halts and the armed watchdog still resets.
+- PMIC, keys, display, panel untouched. If the new reset also hangs, the
+  state is the same as today (power + side hold). Way back: h1-boot.img.
+- Test: `sudo reboot` -> self-boot to a new boot_id; then Ctrl+Alt+Fn+Del
+  on the console; both also count as h1's second eMMC boot.
