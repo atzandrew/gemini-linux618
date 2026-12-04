@@ -754,3 +754,46 @@ Pre-flash check (TDDI: touch is the panel chip; rule 4/5):
   greeter on VT1 whose KWin could not open /dev/dri/card2 while the
   Plasma session held it ("No suitable DRM devices"); the greeter quit
   and left VT1's console showing. chvt 2 returned to the session. Open.
+
+## 2026-12-04 sd1 (built, not flashed): slab debugging off
+
+- LK adds `slub_debug=OFZPU slub_max_order=0` to the cmdline; on t1 every
+  cache has sanity_checks/red_zone/poison/store_user = 1. perf on a
+  300x `/bin/true` exec loop (7.6 ms per exec, mostly sys): ~10 % in
+  stack-trace saving (find_stack, arch_stack_walk, stack_depot_save) and
+  17.7 % in _raw_spin_unlock_irqrestore.
+- sd1-boot.img = t1 kernel + DTB, EXTRA_CMDLINE=slub_debug=- (sha256
+  75924fd2…). Test: login timeline vs t1 (KSplash 51.2 s, plasmashell
+  62.7 s). Not flashed: the battery ran flat on USB first (no charger
+  driver on 6.18), so ch1 goes first.
+- Per-cluster loop on t1: cpu0 3.9 s, cpu4 2.7 s (ratio 1.43 = 897 vs
+  1274 MHz, as expected).
+
+## 2026-12-04 ch1: charger TI BQ25896 (i2c0 @0x6b), built
+
+- kernel/delta/drivers/power/supply/bq25890_charger.c = 6.18 driver plus
+  the gemini-nixos 6.6 delta (IRQ optional, voltage-derived
+  bq25890-battery-N supply, OTG watchdog re-disable), keeping 6.18's
+  REGCACHE_MAPLE and i2c id table. battery_supply defaults ON here (no
+  MT6351 gauge driver on 6.18 yet).
+- DT: &i2c0 on (i2c0_pins_a, 400 kHz), charger@6b with the 6.6 values
+  (gemini-nixos f475d5f, measured on stock 3.18): ICHG 2.944 A, VREG
+  4.400 V (stock 4.416), ITERM 128 mA, IPRECHG 128 mA, IR comp 80 mOhm /
+  192 mV, Pump Express max 9.5 V, SYSVMIN 3.5 V, boost 4.998 V / 1.4 A.
+  No OTG regulator node, no IRQ.
+- CONFIG_CHARGER_BQ25890=m. Release 6.18.58-gemini-ch1 (KLOCAL=-ch1),
+  ch1-boot.img sha256 695a6b3a….
+
+Pre-flash check (new kernel config; charger = battery voltage/current):
+- Writes only the BQ25896 over i2c0: REG_RST chip reset, I2C watchdog
+  off, then ICHG/VREG/ITERM/IPRECHG/SYSVMIN/BOOSTV/BOOSTI/BOOSTF/EN_ILIM
+  (0)/TREG (120 C)/BAT_COMP/VCLAMP, ADC continuous while online. Same
+  driver path and values the 6.6 port ran at every boot on this unit.
+- No PMIC, panel, display, watchdog, reset or key change; the build
+  script's rule 4/5 refusals pass. maxcpus=8 kept.
+- Install the ch1 module tree next to t1 (t1 stays the way back). First
+  boot with bq25890_charger blacklisted; modprobe by hand, read the
+  supplies, then remove the blacklist.
+- Pass: probe without error; bq25890-charger-0 online and charging on a
+  wall charger with REG values matching the DT; bq25890-battery-0
+  capacity plausible; Plasma shows a battery; no new warnings.

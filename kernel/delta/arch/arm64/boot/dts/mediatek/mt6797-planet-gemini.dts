@@ -715,6 +715,46 @@
 };
 
 /*
+ * i2c0: charger TI BQ25896 at 0x6b (6.6 port: REG14 = 0x06, PN 000 rev 2,
+ * live-verified 2026-07-14; the right-port FUSB301 at 0x25 shares the bus,
+ * no node yet). Mainline i2c0_pins_a: SCL GPIO37, SDA GPIO38. 400 kHz as
+ * in the 6.6 port.
+ *
+ * Charge values from the 6.6 port (gemini-nixos f475d5f), measured on the
+ * stock Planet 3.18 kernel 2026-10-23/24: charge current 2.944 A,
+ * termination 128 mA, precharge 128 mA, IR compensation 80 mOhm clamped at
+ * 192 mV, Pump Express up to ~9 V. Stock hard-codes VREG 4.416 V; 4.400 V
+ * keeps to the 4.4 V cell rating. Minimum system voltage 3.5 V; boost
+ * 4.998 V / 1.4 A = REG0A power-on default 0x73.
+ *
+ * No IRQ: the INT pin is on an MTK EINT, which mainline pinctrl-mt6797
+ * does not support; the driver delta runs without one (state is read on
+ * each power_supply poll). No OTG boost regulator node yet (left-port
+ * host also needs GPIO107, not ported).
+ */
+&i2c0 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c0_pins_a>;
+	clock-frequency = <400000>;
+	status = "okay";
+
+	charger@6b {
+		compatible = "ti,bq25896";
+		reg = <0x6b>;
+		ti,charge-current = <2944000>;
+		ti,battery-regulation-voltage = <4400000>;
+		ti,termination-current = <128000>;
+		ti,precharge-current = <128000>;
+		ti,ibatcomp-micro-ohms = <80000>;
+		ti,ibatcomp-clamp-microvolt = <192000>;
+		linux,pump-express-vbus-max = <9500000>;
+		ti,minimum-sys-voltage = <3500000>;
+		ti,boost-voltage = <4998000>;
+		ti,boost-max-current = <1400000>;
+	};
+};
+
+/*
  * i2c4: touch. This unit's panel is the Solomon SSD2092 TDDI; its touch
  * side answers at 0x53 (stock aeon6797_6m_n.dts solomon_touch@53 on
  * i2c@11011000; 6.6 port verified on glass 2026-10-01). CTP_RST = GPIO68,
