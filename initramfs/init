@@ -1,7 +1,8 @@
 #!/bin/busybox sh
-# Gemini PDA bring-up initramfs (P1, escape tests). Derived from the
-# astro-linux618 and cosmo-linux618 initramfs. No root switch, no storage
-# access, no writes outside RAM.
+# Gemini PDA initramfs: bring-up checks, USB rescue shell, then the Debian
+# root on userdata (eMMC p29). Derived from the astro-linux618 and
+# cosmo-linux618 initramfs. Every eMMC partition except userdata is made
+# read-only before anything is mounted.
 #
 # Signs of life are console text on LK's framebuffer (simpledrm + fbcon):
 #   no text at all          = kernel stuck before the console; the armed
@@ -13,6 +14,7 @@
 #                      itself within about a minute and boot again
 #   gemini.panictest=1 kernel panic after 20 s (sysrq c): with panic=0 the
 #                      kernel halts, the watchdog runs out, the board resets
+#   gemini.noroot      stay in this rescue initramfs (USB shell)
 /bin/busybox --install -s /bin
 export PATH=/bin
 mkdir -p /proc /sys /dev /tmp
@@ -96,6 +98,79 @@ while [ -n "$UDC" ] && [ "$(cat /sys/class/udc/$UDC/state 2>/dev/null)" != confi
 done
 say "udc ${UDC:-none}: $( [ -n "$UDC" ] && cat /sys/class/udc/$UDC/state 2>/dev/null)"
 dmesg > /dev/pmsg0 2>/dev/null
+
+# ---- Root system on userdata ------------------------------------------------
+# Tripwire: /var/lib/gemini-boot/state on the root filesystem. Before the
+# handoff this writes TRY; the root system's gemini618-boot-ok.service
+# writes OK once multi-user.target is reached. A boot that finds TRY (the
+# last handoff never reported in: it hung and was reset by the keys or the
+# watchdog) writes RSC and stays here; the next boot tries again.
+part() { # GPT name -> /dev/mmcblk0pN
+	for b in /sys/class/block/mmcblk0p*; do
+		grep -qx "PARTNAME=$1" "$b/uevent" 2>/dev/null && { echo "/dev/${b##*/}"; return; }
+	done
+}
+emmc_ro() { # every eMMC partition and the disk read-only
+	for b in /sys/class/block/mmcblk0*; do
+		blockdev --setro "/dev/${b##*/}" 2>/dev/null
+	done
+}
+emmc_ro_ok() { # $1 = writable partition: print the first other writable one
+	for b in /sys/class/block/mmcblk0*; do
+		n=${b##*/}
+		[ "$n" = mmcblk0 ] || [ "$n" = "$1" ] && continue
+		[ "$(cat $b/ro 2>/dev/null)" = 1 ] || { echo "$n"; return 1; }
+	done
+}
+STATE=/newroot/var/lib/gemini-boot/state
+state_set() { mkdir -p "${STATE%/*}" && printf '%s\n' "$1" > "$STATE.new" && mv "$STATE.new" "$STATE"; sync; }
+root_abort() { umount /newroot 2>/dev/null; emmc_ro; say "$1: staying in the rescue initramfs"; }
+try_root() {
+	grep -qw gemini.noroot /proc/cmdline && { say "gemini.noroot: staying in the rescue initramfs"; return; }
+	ROOTDEV=$(part userdata)
+	[ -n "$ROOTDEV" ] || { say "userdata not found: staying here"; return; }
+	ROOTN=${ROOTDEV#/dev/}
+	emmc_ro
+	blockdev --setrw /dev/mmcblk0 && blockdev --setrw "$ROOTDEV" \
+		|| { root_abort "could not make $ROOTDEV writable"; return; }
+	bad=$(emmc_ro_ok $ROOTN) || { root_abort "$bad is not read-only"; return; }
+	say "eMMC: only $ROOTN writable ($(ls -d /sys/class/block/mmcblk0p* | wc -l) partitions checked)"
+	mkdir -p /newroot
+	mount -t ext4 -o rw,noatime "$ROOTDEV" /newroot 2>/dev/null || { root_abort "no ext4 root on $ROOTDEV"; return; }
+	grep -q " /newroot ext4 rw" /proc/mounts || { root_abort "$ROOTDEV mounted read-only"; return; }
+	if [ ! -x /newroot/sbin/init ] || [ ! -f /newroot/etc/os-release ]; then
+		root_abort "$ROOTDEV has no /sbin/init or os-release"; return
+	fi
+	# Only a gemini618 image: stock Debian on userdata (3.18 userspace and
+	# modules) must not be started on this kernel.
+	grep -q "^device: gemini618" /newroot/etc/gemini/build-info 2>/dev/null \
+		|| { root_abort "$ROOTDEV is not a gemini618 image"; return; }
+	last=$(cat "$STATE" 2>/dev/null)
+	if [ "$last" = TRY ]; then
+		state_set RSC
+		root_abort "last root boot never reported in (RESCUE; next boot tries again)"
+		return
+	fi
+	state_set TRY
+	say "booting $(. /newroot/etc/os-release; echo "$PRETTY_NAME") from $ROOTDEV (last state: ${last:-none})"
+	feed
+	# Rescue helpers go; the root system has its own network setup.
+	kill $(pidof nc) 2>/dev/null
+	killall telnetd udhcpd 2>/dev/null
+	ifconfig usb0 0.0.0.0 down 2>/dev/null
+	dmesg > /dev/pmsg0 2>/dev/null
+	# Hand the watchdog to systemd (RuntimeWatchdogSec=30s): closing without
+	# the magic character leaves it running, so a hang before systemd opens
+	# it still resets the board.
+	feed
+	exec 3>&-
+	for m in /dev /proc /sys; do
+		mkdir -p "/newroot$m"
+		mount -o move "$m" "/newroot$m" 2>/dev/null || umount -l "$m" 2>/dev/null
+	done
+	exec switch_root /newroot /sbin/init
+}
+grep -qE 'gemini\.(wdtest|panictest)=1' /proc/cmdline || try_root
 
 if grep -qw gemini.panictest=1 /proc/cmdline; then
 	say "ESCAPE TEST: kernel panic in 20 s - board must reset by watchdog"

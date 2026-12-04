@@ -181,3 +181,13 @@ boots the same image and resets again until reflashed or held);
   the 6.6 port's HS52 figure (42 MB/s). The only mtk-msdc errors are the
   core's SDIO/SD probe commands (cmd 52/8/5/55) before it settles on MMC,
   as on 6.6.
+
+## 2026-12-03 — r1: root switch to Debian on userdata
+
+- initramfs: after the USB shell is up, every mmcblk0 partition is set
+  read-only, then only the disk and userdata (p29) are set writable and
+  checked; userdata is mounted rw and must carry a gemini618 build-info
+  (stock Debian on userdata is never started). TRY/OK/RSC tripwire in
+  /var/lib/gemini-boot/state as on the Astro; gemini.noroot stays in the
+  rescue shell. Watchdog handed to systemd (RuntimeWatchdogSec=30s).
+- Root image: gemini-debian DEVICE=gemini618.
