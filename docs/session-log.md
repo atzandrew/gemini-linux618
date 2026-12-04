@@ -368,3 +368,10 @@ MTK_MMSYS, COMMON_CLK_MT6797_{MMSYS,IMGSYS,VDECSYS,VENCSYS}=y):
   (SPI 156) is requested; if LK left a fault pending the handler reads
   and clears M4U status in the infra domain (always powered). PMIC,
   watchdog, reset, keys, panel, DSI, bias GPIOs untouched.
+- i1a2 booted (dd07c50, build #9): PASS. No "invalid index"; the M4U binds
+  larbs 0, 1, 3, 5 and 6 and is listed in /sys/class/iommu; no M4U IRQ
+  requested yet (that happens at hw_init, on the first attach); no fault
+  lines. boot-ok, wlan0 (factory permaddr; NetworkManager scans with a
+  random address) and hci0 unchanged; LK console unchanged.
+- Still logged, older and separate: topckgen "Trying to register
+  duplicate clock ID: 84" (a duplicate in the mainline MT6797 top table).
