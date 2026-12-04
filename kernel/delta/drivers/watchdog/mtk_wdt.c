@@ -462,6 +462,16 @@ static int mtk_wdt_probe(struct platform_device *pdev)
 	watchdog_init_timeout(&mtk_wdt->wdt_dev, timeout, dev);
 	watchdog_set_nowayout(&mtk_wdt->wdt_dev, nowayout);
 	watchdog_set_restart_priority(&mtk_wdt->wdt_dev, 128);
+	mtk_wdt->lk_restart = of_device_is_compatible(dev->of_node,
+						      "mediatek,mt6797-wdt");
+	/*
+	 * [port 6.18 Gemini] Run before PSCI's SYSTEM_RESET handler
+	 * (priority 129, drivers/firmware/psci/psci.c): on the Gemini that
+	 * ATF call ends in the same dead state (rb1, 2026-12-04). The 6.6
+	 * port's handler used 200 for the same reason.
+	 */
+	if (mtk_wdt->lk_restart)
+		watchdog_set_restart_priority(&mtk_wdt->wdt_dev, 200);
 
 	watchdog_set_drvdata(&mtk_wdt->wdt_dev, mtk_wdt);
 
@@ -487,9 +497,6 @@ static int mtk_wdt_probe(struct platform_device *pdev)
 
 	mtk_wdt->disable_wdt_extrst =
 		of_property_read_bool(dev->of_node, "mediatek,disable-extrst");
-
-	mtk_wdt->lk_restart = of_device_is_compatible(dev->of_node,
-						      "mediatek,mt6797-wdt");
 
 	mtk_wdt->reset_by_toprgu =
 		of_property_read_bool(dev->of_node, "mediatek,reset-by-toprgu");

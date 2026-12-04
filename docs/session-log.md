@@ -538,3 +538,10 @@ Pre-flash check (rule 5: watchdog/reset path):
   state is the same as today (power + side hold). Way back: h1-boot.img.
 - Test: `sudo reboot` -> self-boot to a new boot_id; then Ctrl+Alt+Fn+Del
   on the console; both also count as h1's second eMMC boot.
+- rb1 (955be28) booted; `systemctl reboot` -> dead again, no self-boot.
+  Cause: PSCI's restart handler (priority 129, psci.c:327) runs before
+  mtk_wdt's (128), so the new sequence never ran; ATF SYSTEM_RESET is the
+  dead path. rb2: mt6797 watchdog restart priority 200 (set before
+  registration), as the 6.6 handler. Also on rb1's boot: init tuning DAT
+  window fff01fff (tie 13/13, first kept -> delay 6), first read CMD18
+  CRC -84, retune -> 20, clean after (the 6.6 port saw the same tie).
