@@ -574,3 +574,13 @@ Pre-flash check (eMMC = root disk; DT + driver, no config change):
   shows as card init / root mount errors. Way back: rb2-boot.img (HS200).
 - Pass: mmc0 HS400, emmc-check.sh 1024 3 PASS with 0 retunes / 0 bus
   errors, over at least two boots (one via reboot).
+- h2 (c796127): PASS on two boots (flash, then `systemctl reboot`):
+  mmc0 HS400 192 MHz DDR (src 383999878). HS200 stage CMD window
+  efffffff/c7ffffff -> 13-14; HS400 DS DLY1 window 00001fff (0-12) -> 6
+  on every tuning; emmc-check.sh 1024 3 PASS both boots, 0 retunes / 0
+  errors in the runs; read 167-171 MB/s, write 110-127 MB/s (HS200 125 /
+  ~100, HS52 41 / 39). The "mt6797 bus error: data cmd=8" lines (10 per
+  boot) are the DS DLY1 scan's own failing EXT_CSD reads (delays 13-31):
+  the logger does not skip hs400_tuning yet (cosmetic, open).
+  HS400 data reads use the DS strobe, so h1's HS200 data-window tie no
+  longer applies at runtime.
