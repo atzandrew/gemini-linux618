@@ -877,7 +877,17 @@
  *------------------------------------------------------------------------------
  */
 
+/*
+ * [port 6.18 Gemini] MT6797: off. Stock 3.18 gen3 has no PCC block; its
+ * WIFI_CFG_PARAM_STRUCT is 512 bytes (CFG_Wifi_File.h:303 assert) and
+ * CMD_ID_SET_NVRAM_SETTINGS sends those 512 bytes (wlan_lib.c:4242) to the
+ * unit's MT6797 firmware. The nvdata WIFI record is the stock layout.
+ */
+#if defined(MT6797)
+#define CFG_SUPPORT_PCC			0
+#else
 #define CFG_SUPPORT_PCC			1
+#endif
 
 /*------------------------------------------------------------------------------
  * Flags of driver support driver abort scan feature

@@ -1253,8 +1253,13 @@ INT32 osal_wake_lock_count(P_OSAL_WAKE_LOCK pLock)
 	if (!pLock)
 		return -1;
 
+	/*
+	 * [port 6.18 Gemini] Without CONFIG_PM_SLEEP wakeup_source_register()
+	 * returns NULL (the Gemini kernel has no suspend yet): nothing holds
+	 * the system awake, so the count is 0.
+	 */
 	if (pLock->init_flag == 1)
-		count = pLock->wake_lock->active;
+		count = pLock->wake_lock ? pLock->wake_lock->active : 0;
 	else
 		pr_info("%s: wake_lock is not initialized!\n", __func__);
 

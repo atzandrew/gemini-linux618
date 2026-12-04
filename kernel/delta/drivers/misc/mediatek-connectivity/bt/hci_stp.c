@@ -60,6 +60,33 @@ static bool le_cmds = true;
 module_param(le_cmds, bool, 0644);
 MODULE_PARM_DESC(le_cmds, "fill in the LE 4.0 core commands the firmware omits from Read Local Supported Commands");
 
+/*
+ * [port 6.18 Gemini] MT6797 CONSYS BT firmware (chip 0x0279) refuses LE Set
+ * Event Mask with status 0x20 when the mask holds events past the 4.0 core
+ * set: the kernel's 0x5df (bits 6-8, 10 from over-reported LE features)
+ * aborts the hci0 open (btmon, 2026-12-03). The 6.6 port saw the same and
+ * found that low-bit masks are accepted (gemini-nixos
+ * docs/bluetooth-bringup.md). le_evmask is ANDed into that one command;
+ * 0x1f = the Bluetooth 4.0 LE meta events (connection complete, advertising
+ * report, connection update, remote features, LTK request). 0 = unchanged.
+ */
+static unsigned long le_evmask = 0x1f;
+module_param(le_evmask, ulong, 0644);
+MODULE_PARM_DESC(le_evmask, "AND mask for the LE Set Event Mask the host sends (0 = send unchanged)");
+
+/*
+ * [port 6.18 Gemini] The same firmware reports LE features 0xa1 (LE
+ * Encryption + Data Packet Length Extension + Extended Scanner Filter
+ * Policies) but answers LE Read Maximum Data Length (0x202f) with Unknown
+ * HCI Command, which aborts the hci0 open (btmon, 2026-12-03). le_features
+ * is ANDed into feature octet 0 of the LE Read Local Supported Features
+ * reply (octets 1-7 cleared); 0x01 = LE Encryption, the Bluetooth 4.0 set,
+ * matching le_cmds / le_evmask. 0 = reply unchanged.
+ */
+static unsigned int le_features = 0x01;
+module_param(le_features, uint, 0644);
+MODULE_PARM_DESC(le_features, "AND mask for LE feature octet 0 the firmware reports (0 = unchanged)");
+
 #define H4_W4_PACKET_TYPE	0
 #define H4_W4_EVENT_HDR		1
 #define H4_W4_ACL_HDR		2
@@ -165,9 +192,32 @@ static void hci_stp_fix_le_cmds(struct sk_buff *skb)
 	pr_info_once(PFX "firmware lists no LE commands; LE 4.0 core set filled in\n");
 }
 
+/* Command Complete for LE Read Local Supported Features: header (2), ncmd (1),
+ * opcode (2), status (1), then the 8 feature octets.
+ */
+static void hci_stp_fix_le_features(struct sk_buff *skb)
+{
+	u8 *f;
+
+	if (!le_features || hci_skb_pkt_type(skb) != HCI_EVENT_PKT ||
+	    skb->len < 6 + 8 || skb->data[0] != HCI_EV_CMD_COMPLETE ||
+	    get_unaligned_le16(skb->data + 3) != HCI_OP_LE_READ_LOCAL_FEATURES ||
+	    skb->data[5])
+		return;
+
+	f = skb->data + 6;
+	if (!(f[0] & ~le_features) && !(f[1] | f[2] | f[3] | f[4] | f[5] | f[6] | f[7]))
+		return;
+	pr_info_once(PFX "LE features 0x%02x -> 0x%02x (firmware takes the 4.0 set)\n",
+		     f[0], f[0] & le_features);
+	f[0] &= le_features;
+	memset(f + 1, 0, 7);
+}
+
 static void hci_stp_rx_deliver(struct hci_stp *hu)
 {
 	hci_stp_fix_le_cmds(hu->rx_skb);
+	hci_stp_fix_le_features(hu->rx_skb);
 	hu->hdev->stat.byte_rx += hu->rx_skb->len;
 	hci_recv_frame(hu->hdev, hu->rx_skb);
 	hu->rx_skb = NULL;
@@ -339,10 +389,28 @@ static int hci_stp_close(struct hci_dev *hdev)
 	return 0;
 }
 
+static void hci_stp_fix_le_evmask(struct hci_dev *hdev, struct sk_buff *skb)
+{
+	u64 m;
+
+	if (!le_evmask || hci_skb_pkt_type(skb) != HCI_COMMAND_PKT ||
+	    skb->len != HCI_COMMAND_HDR_SIZE + 8 ||
+	    get_unaligned_le16(skb->data) != HCI_OP_LE_SET_EVENT_MASK)
+		return;
+
+	m = get_unaligned_le64(skb->data + HCI_COMMAND_HDR_SIZE);
+	if (!(m & ~(u64)le_evmask))
+		return;
+	put_unaligned_le64(m & le_evmask, skb->data + HCI_COMMAND_HDR_SIZE);
+	bt_dev_info(hdev, "LE event mask 0x%llx -> 0x%llx (firmware takes the 4.0 set)",
+		    m, m & (u64)le_evmask);
+}
+
 static int hci_stp_send_frame(struct hci_dev *hdev, struct sk_buff *skb)
 {
 	struct hci_stp *hu = hci_get_drvdata(hdev);
 
+	hci_stp_fix_le_evmask(hdev, skb);
 	memcpy(skb_push(skb, 1), &hci_skb_pkt_type(skb), 1);
 	skb_queue_tail(&hu->txq, skb);
 	hci_stp_tx_kick(hu);
@@ -411,6 +479,12 @@ static int __init hci_stp_init(void)
 	hdev->set_bdaddr = hci_stp_set_bdaddr;
 	hdev->setup = hci_stp_setup;
 	hci_set_quirk(hdev, HCI_QUIRK_NON_PERSISTENT_SETUP);
+	/*
+	 * [port 6.18 Gemini] MT6797 firmware lists Get MWS Transport Layer
+	 * Configuration (0x140c) but answers it with status 0x02, which aborts
+	 * the hci0 open (btmon, 2026-12-03; also seen by the 6.6 port).
+	 */
+	hci_set_quirk(hdev, HCI_QUIRK_BROKEN_MWS_TRANSPORT_CONFIG);
 
 	hu->tx_thread = kthread_run(hci_stp_tx_thread, hu, "hci_stpd");
 	if (IS_ERR(hu->tx_thread)) {
