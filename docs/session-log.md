@@ -278,3 +278,73 @@ Pre-flash check (rule 5, new kernel config):
   0x1000632c; bus protect 0x10001220; sleep mask 0x10001350 bit8; EMI remap
   0x10001340; CONN AFE 0x180b6000. All polls bounded. No panel bias GPIO,
   no suspend.
+
+
+## 2026-12-03 eve c1d: Wi-Fi and Bluetooth up (modules only, c1 kernel)
+
+- First CONSYS power-on (step B, unattended with the owner's OK for
+  reboots/installs, no flashing): VCN rails, TOPRGU reset, MTCMOS, chip id
+  0x0279 after 8 polls, ROMv3 patches, Wi-Fi FW 0x4.4.462d. VOSEL read
+  before power-on = stock (0x0b18 0x0600, 0x0acc 0x0800, 0x0ada 0x0001);
+  PMIC 0x0a0c with Wi-Fi on = 0xda6a = stock. Power-off: rails off, 0x0a0c
+  back to 0x1a60.
+- Two oopses on the way (oops=panic -> watchdog reset, self-boot each time):
+  NULL wakeup source without CONFIG_PM_SLEEP (osal fix). Module installs
+  need `sync` before a risky step (one install was lost to a reset).
+- Factory records: nvram p19 0x40000 (BT, 64 B) and 0x40042 (Wi-Fi, 512 B);
+  nvdata's WIFI copy has a zero MAC. CFG_SUPPORT_PCC off (stock 512 B).
+- Bluetooth: three firmware over-reports abort the hci0 open (btmon);
+  hci_stp le_evmask / le_features / MWS quirk. hci0 BR/EDR + LE, factory
+  BD address, LE discovery finds devices.
+- gemini-debian gemini618-wifi / gemini618-bt units, ordered before
+  gemini618-boot-ok (a crash in bring-up lands in rescue, no loop).
+  Fresh boot through the units: PASS (wlan0 + hci0, factory addresses).
+- Not yet: joining a network (no credentials on the bench), BT pairing,
+  GPS, FM. `rmmod wmt_drv` hangs (D state).
+- Modules tested were built on the flashing host (cross gcc 16.2.0) against
+  the same tree; rebuild on the build host before release.
+
+## 2026-12-03 eve c1e: GPS power on/off, FM tuner
+
+- stp_gps (4.4 tree) + wmt_drv with CONFIG_MTK_COMBO_GPS, swapped as
+  modules on c1: boot with Wi-Fi + BT units unaffected; open/close of
+  /dev/stpgps = WMT GPS func-on / func-off OK. No data without a
+  navigation engine (stock mnld is proprietary). GPIO69 LNA pinctrl
+  states (stock DT) not added yet.
+- FM: stock 3.18 fmradio (MT6631) as mtk_fm_drv; unit's fm_cust.cfg +
+  patch + coeff via request_firmware; chip id 0x6631, tune 87.5-107.9 MHz
+  with RSSI, clean power-down (tools/fmtest.c). Audio not routed (no AFE
+  I2S DAI).
+
+## 2026-12-03 eve i1a: built, not booted
+
+- M4U + SMI + MM clocks as built-ins, DT nodes, no consumers;
+  build-boot-img.sh refuses "iommus" and scpsys. Cross build on the
+  flashing host: clean.
+- 2026-12-04 native build (c62e3f2): clean, no warnings outside the vendor
+  CONSYS tree. Release 6.18.58-gemini-i1a; i1a-boot.img sha256
+  e0923d591eb99bd09049d7e0d8c4a364b637dc7041d20554a70dca7b56866e39.
+  Modules installed on the unit next to c1 (c1 stays the way back).
+
+Pre-flash check (rule 5, new kernel config: MTK_IOMMU, MTK_SMI,
+MTK_MMSYS, COMMON_CLK_MT6797_{MMSYS,IMGSYS,VDECSYS,VENCSYS}=y):
+- New built-ins that bind at boot: mtk_iommu (iommu@10205000), mtk-smi
+  (smi-common, larbs 0/1/3/5/6; 2 and 4 disabled), mtk-mmsys plus the MM
+  clock driver it spawns, and the IMG/VDEC/VENC clock providers. None
+  writes hardware at probe: M4U hw_init runs on the first attach, larb
+  and common resume only for a consumer, mmsys has no MT6797 register
+  data, clock registration does not touch the gates. The 4 GB-mode flag
+  is read through the infracfg regmap (read only).
+- No consumer: the DTB has no "iommus" property (the image build refuses
+  one) and the scpsys node stays unbound (MTK_SCPSYS=n, also refused).
+  LK's framebuffer keeps physical scanout; simpledrm unchanged.
+- Clocks: new providers mean clk_disable_unused could gate MM, IMG, VDEC
+  and VENC gates; clk_ignore_unused (and pd_ignore_unused) stay on the
+  cmdline. Do not read clk_summary on this kernel: IMG/VDEC/VENC gate
+  registers sit in domains that may be powered down.
+- Untouched: PMIC, watchdog, reset path, PMIC keys, panel, DSI, bias
+  GPIOs, DISP registers; no sleep. Escapes unchanged (key reset,
+  watchdog on oops/panic).
+- Checks after boot: m4u and smi probe lines in dmesg, `dmesg | grep -i
+  4gb`, /sys/class/iommu lists the M4U, screen still shows LK's
+  framebuffer console, wlan0 + hci0 come up from the i1a modules.
