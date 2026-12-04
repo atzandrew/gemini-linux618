@@ -38,14 +38,21 @@ PMIC wrapper + MT6351 CONSYS VCN regulators read-only (w1).
 
 ## Plan (order)
 
-1. W2 Wi-Fi: cosmo-linux618's 6.18 vendor connectivity stack (already
-   knows chip 0x0279) + an MT6797 platform file from stock 3.18
+1. W2 CONSYS, all four functions (owner, 2026-12-03): Wi-Fi, Bluetooth,
+   GPS and FM radio share one WMT core and power-on, so they are brought up
+   together, each with its stock suspend/power-off path documented, before
+   any sleep work. Base: cosmo-linux618's 6.18 vendor connectivity stack
+   (already knows chip 0x0279) + an MT6797 platform file from stock 3.18
    (`common_main/mt6797/mtk_wcn_consys_hw.c`); MT6755 (same MT6351 PMIC)
-   from the stock 4.4 tree as the structural template.
+   from the stock 4.4 tree as the structural template. Blobs and per-unit
+   NVRAM are copied read-only from the unit's own Android `system`
+   (`/vendor/firmware`) and `nvdata` partitions, as on the Cosmo.
 2. I1 IOMMU, early and complete, before any display, video or camera
    work so none of it is redone: M4U (stock 0x10205000, SPI 156; mainline
    relatives mt6795-m4u / mt8173-m4u), SMI common + larbs, mmsys clocks,
-   scpsys MM power domain (must not drop LK's display domain).
+   scpsys MM power domain (must not drop LK's display domain). CONSYS does
+   not use the M4U (EMI direct), so the two blocks do not depend on each
+   other.
 3. Then: eMMC HS200/HS400, GPU (panfrost, Mali-T880), display, sleep
    (panel-off + bias_check first, rule 4), audio, BT.
 
