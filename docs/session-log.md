@@ -725,3 +725,23 @@ Pre-flash check (display path; rule 4/5):
     `sleep 12 | kmscube`; the first runs drew one frame and exited.)
   - Blacklist removed, reboot: geminipda-drm takes over at 6.1 s, after
     panfrost (5.8 s); 0 driver warnings.
+
+## 2026-12-04 t1: touch (SSD2092 TDDI touch side, i2c4 @0x53), built
+
+- kernel/delta/drivers/input/touchscreen/ssd2092.c unchanged from
+  gemini-nixos (vendor ssd20xx protocol, polled 10 ms, on glass on 6.6);
+  Kconfig/Makefile delta; CONFIG_TOUCHSCREEN_SSD2092=m.
+- DT: &i2c4 on (i2c4_pins_a, 400 kHz), touchscreen@53 with CTP_RST GPIO68,
+  CTP_INT GPIO85, 1080x2160, inverted x and y (6.6 orientation).
+
+Pre-flash check (TDDI: touch is the panel chip; rule 4/5):
+- No DSI, DCS, init table or bias write. Touch side only, over i2c4:
+  CTP_RST pulse (high 10 ms, low 20 ms, high), DS handshake (vendor
+  ds_init_code eflash-config writes 0xE003=7 / 0xE000=0x48, clear INT,
+  CPU unstall), touch mode 0, then polled point reads. Same sequence the
+  6.6 driver ran at every boot on this unit with the display unaffected.
+- First boot with ssd2092 blacklisted (device /etc/modprobe.d, removed
+  after); modprobe by hand with the owner watching the glass. Stop at
+  any flicker or colour fault (rmmod; way back d1-boot.img).
+- Pass: probe "SSD2092 ready", input device, taps land under the finger
+  in Plasma (orientation), display unchanged.

@@ -713,3 +713,29 @@
 		mediatek,ovl = <&ovl0>;
 	};
 };
+
+/*
+ * i2c4: touch. This unit's panel is the Solomon SSD2092 TDDI; its touch
+ * side answers at 0x53 (stock aeon6797_6m_n.dts solomon_touch@53 on
+ * i2c@11011000; 6.6 port verified on glass 2026-10-01). CTP_RST = GPIO68,
+ * CTP_INT = GPIO85 (read as a level; the driver polls). Power: VLDO28 /
+ * VIO18 left on by LK (regulator_ignore_unused). Orientation from the 6.6
+ * port: sensor mounted 180 degrees to the panel.
+ */
+&i2c4 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c4_pins_a>;
+	clock-frequency = <400000>;
+	status = "okay";
+
+	touchscreen@53 {
+		compatible = "solomon,ssd2092-touch";
+		reg = <0x53>;
+		reset-gpios = <&pio 68 GPIO_ACTIVE_LOW>;	/* CTP_RST */
+		irq-gpios = <&pio 85 GPIO_ACTIVE_LOW>;		/* CTP_INT */
+		touchscreen-size-x = <1080>;
+		touchscreen-size-y = <2160>;
+		touchscreen-inverted-x;
+		touchscreen-inverted-y;
+	};
+};
