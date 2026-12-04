@@ -615,11 +615,9 @@
 
 	/*
 	 * PROGVSEL0 (0x11) is the live register; the preloader leaves it at
-	 * 0x10 (700 mV) with EN clear (6.6 port, 2026-10-12). G1 pins the
-	 * rail at 975 mV: stock's voltage for its 520 MHz OPP (efuse type 12,
-	 * opp_plus_tbl_e1_1, mt_gpufreq.c:317), on the RT5735's 6.25 mV grid,
-	 * for the 500.5 MHz the boot chain leaves on MFGPLL. Always on, as
-	 * the 6.6 port: the scpsys "mfg" domain needs it before its MTCMOS
+	 * 0x10 (700 mV) with EN clear (6.6 port, 2026-10-12). Range = the
+	 * &gpu_opp_table voltages (G2: 850.0-1018.75 mV). Always on, as the
+	 * 6.6 port: the scpsys "mfg" domain needs it before its MTCMOS
 	 * steps. No ramp-delay: TIME (0x13) keeps the boot value; stock
 	 * waits 350 us after a raise (mt_gpufreq.c:224).
 	 */
@@ -627,8 +625,8 @@
 		compatible = "richtek,rt5735";
 		reg = <0x1c>;
 		regulator-name = "vgpu";
-		regulator-min-microvolt = <975000>;
-		regulator-max-microvolt = <975000>;
+		regulator-min-microvolt = <850000>;
+		regulator-max-microvolt = <1018750>;
 		regulator-always-on;
 		regulator-settling-time-up-us = <350>;
 	};
@@ -636,16 +634,37 @@
 
 / {
 	/*
-	 * [G1] one OPP: the MFGPLL rate the boot chain leaves (500.5 MHz)
-	 * at stock's 520 MHz voltage. The full stock table and MFG clock
-	 * switching are G2.
+	 * [G2] stock's table for this unit (efuse function code 1 = 4 ->
+	 * type 12, opp_plus_tbl_e1_1, mt_gpufreq.c:317), voltages rounded UP
+	 * to the RT5735's 6.25 mV grid. 780 and 900 MHz (1.103/1.155 V) wait
+	 * for GPU thermal (no thermal zones in this port yet).
 	 */
 	gpu_opp_table: opp-table-gpu {
 		compatible = "operating-points-v2";
 
-		opp-500500000 {
-			opp-hz = /bits/ 64 <500500000>;
-			opp-microvolt = <975000>;
+		opp-238000000 {
+			opp-hz = /bits/ 64 <238000000>;
+			opp-microvolt = <850000>;	/* stock 846.7 mV */
+		};
+
+		opp-365000000 {
+			opp-hz = /bits/ 64 <365000000>;
+			opp-microvolt = <912500>;	/* stock 910.8 mV */
+		};
+
+		opp-442500000 {
+			opp-hz = /bits/ 64 <442500000>;
+			opp-microvolt = <937500>;	/* stock 936.5 mV */
+		};
+
+		opp-520000000 {
+			opp-hz = /bits/ 64 <520000000>;
+			opp-microvolt = <975000>;	/* stock 975.0 mV */
+		};
+
+		opp-610000000 {
+			opp-hz = /bits/ 64 <610000000>;
+			opp-microvolt = <1018750>;	/* stock 1013.4 mV */
 		};
 	};
 

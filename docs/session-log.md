@@ -646,3 +646,27 @@ Pre-flash check (new config + a voltage rail; rule 5):
     runtime power cycles (genpd mfg off between runs; 0 panfrost
     faults/timeouts, 0 power-domain errors).
   - Blacklist removed, reboot: panfrost loads at boot (5.6 s), render PASS.
+
+## 2026-12-04 g2: GPU frequency scaling (stock table to 610 MHz), built
+
+- clk-mt6797 (delta): mfg_sel as stock's set/clr/update mux (0x50/0x54/
+  0x58, gate 31, CLK_CFG_UPDATE 0x04 bit 7; stock clk-mt6797.c:885),
+  SET_RATE_PARENT + NO_REPARENT, parked on clk26m while MFGPLL changes
+  (mux notifier; stock gpu_dvfs_switch_to_parkingpll). 6.6 port 2e9ca11.
+- MFGPLL post-divider fixed at /2 as stock on this unit (efuse speed
+  bounding 0 -> cid 0 -> POST_DIV2 for every OPP, mt_gpufreq.c:1550),
+  via a div_table; mainline would use /4 and /8 below 500 MHz. Live boot
+  value: CON1 0x02134000 = /4, VCO 2002 MHz -> 500.5 MHz (LK).
+- OPPs: stock opp_plus_tbl_e1_1 238/365/442.5/520/610 MHz at 850.0/
+  912.5/937.5/975.0/1018.75 mV (stock values rounded up to 6.25 mV).
+  780/900 MHz (1.103/1.155 V) wait for GPU thermal: this port has no
+  thermal zones yet. vgpu range 850.0-1018.75 mV.
+
+Pre-flash check (voltage range change; clock driver change):
+- VGPU: 850.0-1018.75 mV, inside stock's range, top below stock's 1.000 V
+  boot value + one step (stock runs 1.013 V at 610 MHz).
+- Clock: only mfg_sel and MFGPLL change; no other mux/PLL touched.
+- No PMIC (MT6351), watchdog, reset, key, display or panel change.
+- Way back: g1-boot.img. Pass: each OPP pinned (devfreq min/max) renders
+  gltri PASS with the measured clock and vgpu voltage matching the OPP;
+  simple_ondemand moves up under load and down at idle; 0 GPU faults.
