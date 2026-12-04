@@ -238,3 +238,11 @@ First step to Wi-Fi (the CONSYS VCN rails come from the MT6351).
   registration reads the four enable bits. regulator_ignore_unused stays.
   Acceptance includes the power + side-key reset (rule 5).
   w1-boot.img sha256 dcb85d4f…
+
+## 2026-12-03 — w1 PASS
+
+- mt6351-regulator registered under 1000d000.pwrap; vcn18 / vcn28 /
+  vcn33_bt / vcn33_wifi read back as disabled (no consumer yet). Debian
+  running, tripwire OK.
+- Power + side-key 10 s hold reset the board and it booted back into
+  Debian (rule 5 escape still fires with the pwrap driver in).
