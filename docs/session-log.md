@@ -473,3 +473,15 @@ Pre-flash check (rule 5: new kernel config GEMINI_OVL_M4U, display path):
 - Checks: gemini-ovl-m4u probe line, no "IOMMU driver was not able to
   establish FW requested direct mapping", no M4U fault, larb0 0xfc0 =
   0x1, M4U PT_BASE != 0, iommu_group on ovl@1400b000, picture by eye.
+- i2a booted (516b1e5, build #11): PASS, picture normal by eye (owner).
+  gemini-ovl-m4u bound at 0.78 s; 1400b000.ovl in iommu group 0, reserved
+  region 0x7dfb0000-0x7ff3ffff direct. Read back: larb0 MMU_EN 0xfc0 =
+  0x1, SEC 0, DOMN 0x44444444, 0x14/0x100 = 0 (LK); common L1LEN 0x3,
+  BUS_SEL 0, 0x234 0xf7e29ca7 (LK); M4U PT_BASE 0x41404000, CTRL 0x20,
+  IVRP 0x81213a80 (4GB bit), INT 0x6f / 0x3fff; OVL0 L0/L3 addresses as
+  LK left them. M4U IRQ (SPI 156): 0 interrupts. boot-ok, wlan0, hci0
+  unchanged.
+- The core's "IOMMU driver was not able to establish FW requested direct
+  mapping" warning is the expected first try before attach (no page table
+  yet); the retry after attach maps it (core iommu.c:3050-3062), as on the
+  Cosmo.
