@@ -745,3 +745,12 @@ Pre-flash check (TDDI: touch is the panel chip; rule 4/5):
   any flicker or colour fault (rmmod; way back d1-boot.img).
 - Pass: probe "SSD2092 ready", input device, taps land under the finger
   in Plasma (orientation), display unchanged.
+- t1 (67e03e5): PASS (owner on glass). modprobe by hand: DS boot status
+  0x8000, ID words 2405 0002 2016 0504 1742, TMC 1080x2160 10 points,
+  input "Solomon SSD2092 Touchscreen"; display unchanged; owner: "Touch
+  works great" in Plasma (6.6 orientation, inverted x+y, correct under
+  KWin Rotated90). Blacklist removed.
+- Seen during the test: a lock-screen "Switch User" opened a second SDDM
+  greeter on VT1 whose KWin could not open /dev/dri/card2 while the
+  Plasma session held it ("No suitable DRM devices"); the greeter quit
+  and left VT1's console showing. chvt 2 returned to the session. Open.
