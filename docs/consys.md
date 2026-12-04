@@ -165,5 +165,10 @@ to its pre-power-on value (0x1a60). Clean round trip.
    therefore changes nothing in hardware; only stock's user bit is missing,
    which matters only to a later disable (stock has none). Closed unless an
    RTC driver arrives.
-6. Screen-off power-down (LPBK) needs a blank notifier on 6.18 (simpledrm
-   now, the DRM panel later): part of the sleep work.
+6. Screen-off power-down (LPBK): 6.18 has no FB_EVENT_BLANK, and the port
+   starts with stock's screen-off flags (`wmt_dev.c`: quick sleep 1, LPBK
+   flag 0). LPBK is never powered, so CONSYS powers down whenever no
+   function is on, as stock does with the screen off; the MCU quick sleep
+   is always on. No blank hook is needed for power. Left for the sleep
+   work: Wi-Fi suspend mode (`wlanSetSuspendMode`, firmware packet
+   filtering), which stock drives from early suspend.
