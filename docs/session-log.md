@@ -348,3 +348,23 @@ MTK_MMSYS, COMMON_CLK_MT6797_{MMSYS,IMGSYS,VDECSYS,VENCSYS}=y):
 - Checks after boot: m4u and smi probe lines in dmesg, `dmesg | grep -i
   4gb`, /sys/class/iommu lists the M4U, screen still shows LK's
   framebuffer console, wlan0 + hci0 come up from the i1a modules.
+
+## 2026-12-04 i1a first boot; clock table fix (i1a2)
+
+- i1a booted (6.18.58-gemini-i1a, Hydra-built modules): boot-ok, wlan0 and
+  hci0 up with the factory addresses, LK console unchanged.
+- larb1 and larb6 failed: "of_clk_hw_onecell_get: invalid index 4",
+  -ENOENT for their VDEC/IMG gate; the M4U stayed in deferred probe
+  ("mm dts parse fail"), so nothing was written.
+- Cause (mainline): MT6797 mm/img/vdec/venc gate IDs run 1..N with N
+  gates, and the simple probe sizes clk_data by the gate count, so
+  hws[N] is out of bounds (refused on lookup; read and written by
+  mtk_clk_register_gates(), which has no bound check). Delta
+  drivers/clk/mediatek/clk-mtk.c sizes the table by the highest gate ID.
+- Pre-flash check (i1a2, kernel change only, no config change): the fix
+  changes only the size of the clock lookup table. With it, larbs 1 and 6
+  probe and the M4U completes its probe: still no consumer, so no
+  hw_init and no larb/common resume. New at boot: the M4U interrupt
+  (SPI 156) is requested; if LK left a fault pending the handler reads
+  and clears M4U status in the infra domain (always powered). PMIC,
+  watchdog, reset, keys, panel, DSI, bias GPIOs untouched.
