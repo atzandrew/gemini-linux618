@@ -594,3 +594,6 @@ Pre-flash check (eMMC = root disk; DT + driver, no config change):
   EXT_CSD reads), as mainline's msdc_track_cmd_data already does.
 - No change to timing, clocks or tuning. Check: no msdc_track_cmd_data
   and no "mt6797 bus error" lines after boot; HS400 as h2.
+- h3 (7bc27df): PASS. Boot log: 0 "mt6797 bus error", 0
+  msdc_track_cmd_data, 0 mmc/blk/ext4 errors (was 21); mmc0 HS400;
+  emmc-check.sh 1024 3 PASS, 0 retunes in the run.
