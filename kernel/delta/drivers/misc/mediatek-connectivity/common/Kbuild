@@ -6,6 +6,15 @@ ccflags-y += -D CONFIG_MTK_WCN_ARM64 -D WMT_IDC_SUPPORT=0 -D MTK_WCN_WMT_STP_EXP
 ccflags-y += -D MTK_WCN_SOC_CHIP_SUPPORT -D MTK_WCN_WLAN_GEN3
 ccflags-y += -D WMT_PLAT_ALPS=1 -D WMT_UART_RX_MODE_WORK=0 -D WMT_SDIO_MODE=1 -D WMT_CREATE_NODE_DYNAMIC=1
 ccflags-y += -D WMT_DBG_SUPPORT=1 -D CFG_WMT_STEP
+# GPS function in the WMT core (stock aeon6797_6m_n_defconfig:
+# CONFIG_MTK_COMBO_GPS=y) when the GPS char device is built.
+ifneq ($(CONFIG_MTK_WCN_GPS),)
+ccflags-y += -D CONFIG_MTK_COMBO_GPS
+endif
+# FM function in the WMT core (stock CONFIG_MTK_FMRADIO=y) with the FM driver.
+ifneq ($(CONFIG_MTK_WCN_FM),)
+ccflags-y += -D CONFIG_MTK_FMRADIO
+endif
 ccflags-y += -include $(src)/../include/wcn_compat.h
 ccflags-y += -I$(src) -I$(src)/common_main/linux/include -I$(src)/common_main/linux/pri/include
 ccflags-y += -I$(src)/common_main/platform/include -I$(src)/common_main/core/include

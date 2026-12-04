@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: GPL-2.0
+# Stock MediaTek GPS char device (/dev/stpgps) over the WMT/STP GPS channel,
+# vendor 4.4 tree gps/stp_chrdev_gps.c (flags as its Makefile). No GPS EMI,
+# no firmware log path.
+ccflags-y += -D CONFIG_MTK_WCN_ARM64 -D WMT_IDC_SUPPORT=0 -D MTK_WCN_WMT_STP_EXP_SYMBOL_ABSTRACT
+ccflags-y += -D WMT_CREATE_NODE_DYNAMIC=1
+ccflags-y += -include $(src)/../include/wcn_compat.h
+ccflags-y += -I$(src) -I$(src)/../include -I$(src)/../common -I$(src)/../common/common_main/include
+ccflags-y += -I$(src)/../common/common_main/linux/include -I$(src)/../common/common_main/core/include -I$(src)/../common/common_main/platform/include -I$(src)/../btif/inc
+stp_gps-objs := stp_chrdev_gps.o
+obj-$(CONFIG_MTK_WCN_GPS) += stp_gps.o

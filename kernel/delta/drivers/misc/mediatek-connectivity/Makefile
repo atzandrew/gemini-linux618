@@ -2,3 +2,5 @@
 obj-$(CONFIG_MTK_WCN_CONSYS) += btif/ common/ adaptor/
 obj-$(CONFIG_MTK_WCN_GEN3) += wlan/gen3/
 obj-$(CONFIG_MTK_WCN_BT_HCI) += bt/
+obj-$(CONFIG_MTK_WCN_GPS) += gps/
+obj-$(CONFIG_MTK_WCN_FM) += fmradio/

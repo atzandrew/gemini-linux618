@@ -24,6 +24,23 @@ config MTK_WCN_GEN3
 	  MT6797 CONSYS Wi-Fi. Firmware: WIFI_RAM_CODE_6797 from the stock
 	  vendor partition; per-unit NVRAM from nvdata.
 
+config MTK_WCN_GPS
+	tristate "MediaTek MT6797 CONSYS GPS character device (/dev/stpgps)"
+	depends on MTK_WCN_CONSYS
+	help
+	  Stock MediaTek GPS character device over the WMT/STP GPS channel.
+	  Opening it powers the CONSYS GPS function. Builds the WMT core with
+	  GPS function support (stock CONFIG_MTK_COMBO_GPS). The navigation
+	  engine is not part of the kernel.
+
+config MTK_WCN_FM
+	tristate "MediaTek MT6797 CONSYS FM radio (MT6631 FM core, /dev/fm)"
+	depends on MTK_WCN_CONSYS
+	help
+	  Stock MediaTek FM radio driver over the WMT/STP FM channel. Builds
+	  the WMT core with FM function support (stock CONFIG_MTK_FMRADIO).
+	  Audio goes over an internal I2S link that has no mainline DAI yet.
+
 config MTK_WCN_BT_HCI
 	tristate "MediaTek MT6797 CONSYS Bluetooth (BlueZ HCI over STP)"
 	depends on MTK_WCN_CONSYS && BT

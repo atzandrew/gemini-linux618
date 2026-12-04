@@ -16,8 +16,9 @@ Stock source: `gemian/gemini-linux-kernel-3.18` (`8cfe659`),
 - MT6797 platform file `common/common_main/platform/mt6797.c`, ported from
   stock 3.18 `common_main/mt6797/mtk_wcn_consys_hw.c` with receipts inline.
 - Modules: `btif`, `wmt_drv`, `wmt_chrdev_wifi`, `wlan_drv_gen3`,
-  `hci_stp` (BlueZ HCI over STP). No OF aliases: nothing loads at boot by
-  itself; gemini-debian `gemini618-wifi` / `gemini618-bt` load them.
+  `hci_stp` (BlueZ HCI over STP), `stp_gps` (`/dev/stpgps`), `mtk_fm_drv`
+  (`/dev/fm`). No OF aliases: nothing loads at boot by itself;
+  gemini-debian `gemini618-wifi` / `gemini618-bt` load them.
 - Build differences against the Cosmo tree, all stock-sourced:
   - ROMv3 patches (`ROMv3_patch_1_{0,1}_hdr.bin`, the unit's
     `/vendor/firmware`).
@@ -105,16 +106,64 @@ to its pre-power-on value (0x1a60). Clean round trip.
   userspace sends to the MT6797 (btsnoop from stock Android, or its
   libbluetooth_mtk), then send the same from the factory record.
 
+## GPS (2026-12-03)
+
+- `stp_gps` (`gps/stp_chrdev_gps.c` from the vendor 4.4 tree): `/dev/stpgps`
+  over the WMT/STP GPS channel. Opening it powers the CONSYS GPS function
+  (WMT func-on GPS), closing it powers it off; both verified on the unit
+  (`WMT turn on GPS OK` / `turn off GPS OK`). `wmt_drv` is built with
+  `CONFIG_MTK_COMBO_GPS` (stock `aeon6797_6m_n_defconfig`) when
+  `CONFIG_MTK_WCN_GPS` is set; without it the WMT core has no GPS function.
+- No data flows on open alone: the receiver waits for the host navigation
+  engine, which on stock is Android's proprietary `mnld`. There is no free
+  replacement; GPS stays at "powers on and off" until one exists.
+- GPS LNA: stock drives GPIO69 through the consys node's pinctrl states
+  `gps_lna_state_init/oh/ol` (`aeon6797_6m_n.dts:1275-1311`; the stock
+  runtime DT has pins 0x4500 = GPIO69, output-high on GPS on). The 6.18 DT
+  has no such states, so the WMT core logs `get consys pinctrl fail` and
+  leaves the LNA off. Adding them is a DT change; only worth it together
+  with a navigation engine.
+- Not built: GPS EMI (`gps_emi.c`) and the firmware log path.
+
+## FM (2026-12-03)
+
+- `mtk_fm_drv` from the Gemini stock 3.18 tree (`connectivity/fmradio`,
+  core + `mt6631`, objects and flags as its Makefile with
+  `CONFIG_MTK_FM_CHIP="MT6631_FM"`); `/dev/fm`, stock ioctls. 6.18 API
+  changes only (proc_ops, timer_setup trampoline, void remove,
+  class_create, file_inode). `wmt_drv` gets `CONFIG_MTK_FMRADIO` with it.
+- Per-unit files from Android `system` (p27) `/vendor/firmware/`:
+  `fm_cust.cfg`, `mt6631_fm_v1_patch.bin`, `mt6631_fm_v1_coeff.bin`
+  (`request_firmware`, stock names).
+- On the unit (`tools/fmtest.c`): power-up downloads cust/patch/coeff, chip
+  id 0x6631, tune 87.5-107.9 MHz with RSSI readings (-89 to -104 dBm with no
+  headphone antenna), power-down = WMT FM func-off.
+- Not yet: audio. Stock routes FM over an internal I2S link into the
+  MT6797 AFE; there is no mainline DAI for it.
+
 ## Open
 
 1. Bluetooth: LE event mask fix on glass; pairing test; vendor radio
    init from the factory record (stock source for the command set).
-2. GPS: stock `stp_gps` char device (4.4 tree) + userspace; stock
-   userspace (mnld) is proprietary Android: check what Gemian used.
-3. FM: MT6631 FM driver from the 4.4 tree, patch/coeff files from the
-   unit; audio path is internal I2S with no mainline DAI.
-4. `rmmod wmt_drv` hangs (D state). Stock never unloads it; low priority.
-5. RTC 32k request (`rtc_gpio_enable_32k`): what stock's call does on the
-   MT6351, and whether CONSYS needs it.
+2. GPS: kernel side powers on/off; needs a navigation engine (stock: mnld,
+   proprietary) and the GPIO69 LNA pinctrl states.
+3. FM: tuner works; audio (internal I2S into the AFE) has no mainline
+   DAI; a reception test needs headphones as antenna.
+4. `rmmod wmt_drv` hangs (D state) in `wmt_lib_deinit()`: it stops the
+   `mtk_wmtd` kthread twice (`osal_thread_stop()` leaves the task pointer
+   set, then `osal_thread_destroy()` calls `kthread_stop()` again on the
+   exited task and waits forever). Fixing only that would unload with the
+   `mtk_wmtd_worker` thread (its loop never checks for stop) and the
+   periodic `utc_sync_timer` still live, i.e. a later crash instead of a
+   hang. Stock never unloads `wmt_drv`; left as is (reboot to reload).
+5. RTC 32k request: stock's WMT init calls `rtc_gpio_enable_32k(GPS)` once
+   and never disables it (`wmt_plat_alps.c:687`). On the MT6351
+   (`rtc/mt6351/mtk_rtc_hal.c:144`) that clears `RTC_CON.F32KOB` (0x403e
+   bit 5, 0 = RTC_GPIO exports 32k) and sets user bit 9 in `RTC_PDN1`
+   (0x402c). Read on the unit under 6.18: RTC_CON = 0x0486 (F32KOB already
+   0, 32k exported by the boot chain), RTC_PDN1 = 0x0000. The no-op shim
+   therefore changes nothing in hardware; only stock's user bit is missing,
+   which matters only to a later disable (stock has none). Closed unless an
+   RTC driver arrives.
 6. Screen-off power-down (LPBK) needs a blank notifier on 6.18 (simpledrm
    now, the DRM panel later): part of the sleep work.
