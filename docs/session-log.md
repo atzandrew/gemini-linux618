@@ -203,3 +203,17 @@ boots the same image and resets again until reflashed or held);
   to systemd) and a pstore zlib message (old records).
 - Clock starts at a stale time (no RTC driver yet; no network for
   timesyncd over the SSH-only USB link).
+
+## 2026-12-03 — kb1: built-in keyboard (AW9523B on i2c5, polled)
+
+- Driver: cosmo-linux618 aw9523-keypad (vendor aw9523_key.c scan) plus a
+  polling fallback when the node has no interrupt: idle = one port-0 read
+  every poll-interval ms (20), a low row starts the normal scan. Stock INT
+  is GPIO87/EINT10, but mainline pinctrl-mt6797 has no EINT controller.
+- Keymap: stock Gemini aw9523_key.c key_map[] = the Cosmo table ((4,3) is
+  KEY_LEFTMETA as stock; the 6.6 port had KEY_RIGHTALT there).
+- i2c-mt65xx: "mediatek,mt6797-i2c" -> mt8173_compat (6.6 port: the
+  mt6577 fallback times out on write-then-read).
+- Pre-flash: writes = i2c5 controller, GPIO58 (AW9523 SHDN, stock
+  aw9523_hwen), AW9523 registers. No PMIC, panel or sleep change; watchdog
+  and key-reset escapes unchanged. kb1-boot.img sha256 93e936eb…

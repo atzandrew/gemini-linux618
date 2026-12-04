@@ -4,7 +4,8 @@
  *
  * Phase P1 "escape test" board file: CPUs (A53 online only), timer, GIC, clocks,
  * pinctrl, watchdog, UART0, LK's framebuffer through simple-framebuffer and
- * the left USB port as a device (bring-up network) and the eMMC.
+ * the left USB port as a device (bring-up network), the eMMC and the
+ * keyboard.
  * No PMIC, no display pipeline, no panel, no power domains.
  *
  * Values: stock 3.18 live DT and the 6.6 port's board file (gemini-nixos
@@ -15,6 +16,8 @@
 /dts-v1/;
 
 #include "mt6797.dtsi"
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
 #include <dt-bindings/phy/phy.h>
 
 /*
@@ -309,5 +312,96 @@
 		pins-rst {
 			pinmux = <MT6797_GPIO125__FUNC_MSDC0_RSTB>;
 		};
+	};
+};
+
+/*
+ * i2c5 (0x1101c000, SDA GPIO240 / SCL GPIO241): stock aeon6797_6m_n.dts
+ * puts the AW9523B keyboard expander here at 0x5b (6.6 port: ACKs at 0x5b,
+ * chip ID 0x23). 400 kHz as in the 6.6 port.
+ */
+&i2c5 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c5_pins_a>;
+	clock-frequency = <400000>;
+	status = "okay";
+
+	/*
+	 * Built-in keyboard: 8 x 7 matrix on the AW9523B. Rows = P0_0..7,
+	 * columns = P1_0..6; keymap = stock aw9523_key.c key_map[] (the same
+	 * table as the Cosmo's). Reset (SHDN): GPIO58, low = reset; LK leaves
+	 * it low, so the driver's reset release at probe is required.
+	 * Stock INT is GPIO87/EINT10 level-low with pull-up, but mainline
+	 * pinctrl-mt6797 has no EINT controller: no interrupt here, so the
+	 * driver polls port 0 every poll-interval ms while idle.
+	 */
+	keyboard@5b {
+		compatible = "awinic,aw9523-keypad";
+		reg = <0x5b>;
+		reset-gpios = <&pio 58 GPIO_ACTIVE_LOW>;
+		poll-interval = <20>;
+		keypad,num-rows = <8>;
+		keypad,num-columns = <7>;
+		linux,keymap = <
+			/* col 0 (P1_0) */
+			MATRIX_KEY(0, 0, KEY_1)
+			MATRIX_KEY(1, 0, KEY_U)
+			MATRIX_KEY(2, 0, KEY_S)
+			MATRIX_KEY(3, 0, KEY_Z)
+			MATRIX_KEY(4, 0, KEY_COMMA)
+			MATRIX_KEY(5, 0, KEY_APOSTROPHE)
+			MATRIX_KEY(6, 0, KEY_8)
+			MATRIX_KEY(7, 0, KEY_J)
+			/* col 1 (P1_1) */
+			MATRIX_KEY(0, 1, KEY_2)
+			MATRIX_KEY(1, 1, KEY_W)
+			MATRIX_KEY(2, 1, KEY_D)
+			MATRIX_KEY(3, 1, KEY_C)
+			MATRIX_KEY(4, 1, KEY_LEFTALT)
+			MATRIX_KEY(5, 1, KEY_LEFT)
+			MATRIX_KEY(6, 1, KEY_9)
+			MATRIX_KEY(7, 1, KEY_K)
+			/* col 2 (P1_2) */
+			MATRIX_KEY(0, 2, KEY_3)
+			MATRIX_KEY(1, 2, KEY_Y)
+			MATRIX_KEY(2, 2, KEY_TAB)
+			MATRIX_KEY(3, 2, KEY_N)
+			MATRIX_KEY(4, 2, KEY_M)
+			MATRIX_KEY(5, 2, KEY_DOWN)
+			MATRIX_KEY(6, 2, KEY_BACKSPACE)
+			MATRIX_KEY(7, 2, KEY_I)
+			/* col 3 (P1_3) */
+			MATRIX_KEY(0, 3, KEY_4)
+			MATRIX_KEY(1, 3, KEY_T)
+			MATRIX_KEY(2, 3, KEY_F)
+			MATRIX_KEY(3, 3, KEY_X)
+			MATRIX_KEY(4, 3, KEY_LEFTMETA)	/* Fn, as stock */
+			MATRIX_KEY(5, 3, KEY_RIGHTSHIFT)
+			MATRIX_KEY(6, 3, KEY_P)
+			/* col 4 (P1_4) */
+			MATRIX_KEY(0, 4, KEY_5)
+			MATRIX_KEY(1, 4, KEY_E)
+			MATRIX_KEY(2, 4, KEY_G)
+			MATRIX_KEY(3, 4, KEY_V)
+			MATRIX_KEY(4, 4, KEY_SPACE)
+			MATRIX_KEY(5, 4, KEY_UP)
+			MATRIX_KEY(6, 4, KEY_O)
+			/* col 5 (P1_5) */
+			MATRIX_KEY(0, 5, KEY_6)
+			MATRIX_KEY(1, 5, KEY_Q)
+			MATRIX_KEY(2, 5, KEY_A)
+			MATRIX_KEY(3, 5, KEY_B)
+			MATRIX_KEY(4, 5, KEY_DOT)
+			MATRIX_KEY(5, 5, KEY_RIGHT)
+			MATRIX_KEY(6, 5, KEY_ENTER)
+			/* col 6 (P1_6) */
+			MATRIX_KEY(0, 6, KEY_7)
+			MATRIX_KEY(1, 6, KEY_R)
+			MATRIX_KEY(2, 6, KEY_H)
+			MATRIX_KEY(3, 6, KEY_LEFTSHIFT)
+			MATRIX_KEY(4, 6, KEY_LEFTCTRL)
+			MATRIX_KEY(5, 6, KEY_L)
+			MATRIX_KEY(6, 6, KEY_0)
+		>;
 	};
 };
