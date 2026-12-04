@@ -670,3 +670,14 @@ Pre-flash check (voltage range change; clock driver change):
 - Way back: g1-boot.img. Pass: each OPP pinned (devfreq min/max) renders
   gltri PASS with the measured clock and vgpu voltage matching the OPP;
   simple_ondemand moves up under load and down at idle; 0 GPU faults.
+- g2 (f363e6b): PASS.
+  - Boot: devfreq 238/365/442.5/520/610 MHz, simple_ondemand; first set
+    moved MFGPLL from LK's /4 to /2 (CON1 0x810A0000 = 520 MHz from
+    1040 MHz VCO); mfg_sel parent mfgpll_ck.
+  - Each OPP pinned (min = max): clk 237.999817 / 364.999756 / 442.499878
+    / 520.000000 / 609.999451 MHz, CON1 post-div /2 every time, vgpu
+    850.0 / 912.5 / 937.5 / 975.0 / 1018.75 mV, gltri PASS (0 GL errors,
+    exact pixels) at every OPP.
+  - simple_ondemand: 238 MHz idle, 610 MHz under gltri bursts, back to
+    238 MHz after; 76 transitions, 0 panfrost faults/timeouts, 0 power
+    domain errors.
