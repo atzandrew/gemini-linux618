@@ -551,3 +551,26 @@ Pre-flash check (rule 5: watchdog/reset path):
   boots: init DAT window fff80fff -> 25, 0 bus errors.
 - Wi-Fi association PASS (owner joined a WPA2 network with sudo nmcli):
   wlan0 DHCP, reconnects after reboot; HTTPS download over wlan0 ~3.2 MB/s.
+
+## 2026-12-04 h2: eMMC HS400 (built)
+
+- Card DF4064 EXT_CSD DEVICE_TYPE 0x57 (HS400 1.8 V); stock DTS enables
+  mmc-hs400-1_8v from a 400 MHz source (aeon6797_6m_n.dts:731-746).
+- Stock HS400 (autok.c autok_init_hs400 / online tuning): latch 5/5 (6.6
+  quirks already), EMMC50_WDATA_MUX_EN = EMMC50_CFG0 CRC_STS_SEL 1 (6.6
+  quirks already), WCRC_ASYNC_FIFO_SEL = PATCH_BIT2 CFGCRCSTS 0 (mainline
+  prepare_hs400 already), DS DLY3 20 fixed + DLY1 tuned (DT
+  hs400-ds-dly3 20 + mainline execute_hs400_tuning), CMD TX delay 9 in
+  HS400 / 0 otherwise (new: EMMC50_PAD_CMD_TUNE 0x18c [10:6],
+  mtk_sd.mt6797_hs400_cmd_txdly).
+- Clock: msdc50_0 parent msdcpll (~384 MHz) instead of msdcpll_d2: HS400
+  = src/2 = 192 MHz DDR; HS200 (tuning stage) = src/2 = 192 MHz (mode 0,
+  was mode 1 on msdcpll_d2).
+
+Pre-flash check (eMMC = root disk; DT + driver, no config change):
+- Same write set as h1 plus EMMC50_PAD_CMD_TUNE TX delay and the msdc50_0
+  mux parent; no PMIC/regulator/watchdog/reset/key/display change.
+- Risk as h1 (quiet corruption if marginal); an HS400 select failure
+  shows as card init / root mount errors. Way back: rb2-boot.img (HS200).
+- Pass: mmc0 HS400, emmc-check.sh 1024 3 PASS with 0 retunes / 0 bus
+  errors, over at least two boots (one via reboot).

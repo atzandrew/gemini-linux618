@@ -588,6 +588,10 @@ MODULE_PARM_DESC(mt6797_split_tune, "MT6797 tune CMD and DAT delays separately (
 static int mt6797_post_init_retune_ms = 500;
 module_param(mt6797_post_init_retune_ms, int, 0444);
 MODULE_PARM_DESC(mt6797_post_init_retune_ms, "MT6797 request one retune this long after the init tuning (0 = off)");
+static int mt6797_hs400_cmd_txdly = 9;
+module_param(mt6797_hs400_cmd_txdly, int, 0444);
+MODULE_PARM_DESC(mt6797_hs400_cmd_txdly, "MT6797 EMMC50_PAD_CMD_TUNE TX delay in HS400 (0 elsewhere; -1 = leave)");
+
 static int mt6797_max_hz = 0;
 module_param(mt6797_max_hz, int, 0444);
 MODULE_PARM_DESC(mt6797_max_hz, "MT6797 cap on the bus clock in Hz (0 = DT max-frequency)");
@@ -1993,6 +1997,15 @@ static void msdc_mt6797_init_regs(struct msdc_host *host)
 			      mt6797_crcsts_sel ? 1 : 0);
 }
 
+/*
+ * [port 6.18 Gemini] MT6797 EMMC50_PAD_CMD_TUNE (vendor msdc_reg.h:88, TXDLY
+ * [10:6] at :523): vendor autok.c:3344-3392 writes CMD TX delay
+ * AUTOK_MSDC0_HS400_CMDTXDLY = 9 in HS400 and AUTOK_MSDC0_CMDTXDLY = 0
+ * otherwise (autok.c:77, 92). Mainline has no such write.
+ */
+#define MT6797_EMMC50_PAD_CMD_TUNE	0x18c
+#define MT6797_PAD_CMD_TUNE_TXDLY	GENMASK(10, 6)
+
 /* MT6797: per-timing latch-enable / CRC-status path, from autok_init_*(). */
 static void msdc_mt6797_set_timing_regs(struct msdc_host *host,
 					unsigned char timing)
@@ -2019,6 +2032,11 @@ static void msdc_mt6797_set_timing_regs(struct msdc_host *host,
 				      EMMC50_CFG_CFCSTS_SEL,
 				      mt6797_crcsts_sel ? 1 : 0);
 	}
+	if (mt6797_hs400_cmd_txdly >= 0)
+		sdr_set_field(host->base + MT6797_EMMC50_PAD_CMD_TUNE,
+			      MT6797_PAD_CMD_TUNE_TXDLY,
+			      timing == MMC_TIMING_MMC_HS400 ?
+			      (mt6797_hs400_cmd_txdly & 0x1f) : 0);
 	sdr_set_field(host->base + MSDC_PATCH_BIT2, MSDC_PB2_RESPSTSENSEL,
 		      latch & 7);
 	sdr_set_field(host->base + MSDC_PATCH_BIT2, MSDC_PB2_CRCSTSENSEL,

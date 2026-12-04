@@ -406,8 +406,7 @@
 	 *  - hclk is msdc50_0_hclk_sel, and the msdc50_0 mux is routed to
 	 *    msdcpll_d2: unrouted, mtk-sd's clock-stable poll (no timeout,
 	 *    mtk-sd.c:1073 in v6.18.58) hung the boot.
-	 * HS200 since h1 (below); HS400 later (stock runs HS400 from a
-	 * 400 MHz msdcpll).
+	 * HS200 since h1, HS400 since h2 (below).
 	 */
 	msdc0: mmc@11230000 {
 		compatible = "mediatek,mt6797-mmc", "mediatek,mt2701-mmc";
@@ -417,7 +416,12 @@
 			 <&topckgen CLK_TOP_MUX_MSDC50_0_HCLK>;
 		clock-names = "source", "hclk";
 		assigned-clocks = <&topckgen CLK_TOP_MUX_MSDC50_0>;
-		assigned-clock-parents = <&topckgen CLK_TOP_MSDCPLL_D2>;
+		/*
+		 * h2: msdcpll itself (~384 MHz, LK's rate) as stock's
+		 * MSDC0_CLKSRC_400MHZ (aeon6797_6m_n.dts:732): HS400 = src/2 =
+		 * 192 MHz DDR (msdcpll_d2 would give 96), HS200 = src/2 = 192.
+		 */
+		assigned-clock-parents = <&apmixedsys CLK_APMIXED_MSDCPLL>;
 		pinctrl-names = "default", "state_uhs";
 		pinctrl-0 = <&msdc0_pins_default>;
 		pinctrl-1 = <&msdc0_pins_default>;
@@ -442,6 +446,15 @@
 		mediatek,latch-ck = <1>;
 		cap-mmc-highspeed;
 		mmc-hs200-1_8v;
+		/*
+		 * h2: HS400 as stock (mmc-hs400-1_8v, aeon6797_6m_n.dts:739).
+		 * DS delay: DLY3 fixed 20 (autok.c "DLY3 keep default value
+		 * 20"), DLY1 tuned by mtk-sd's execute_hs400_tuning as stock's
+		 * online tuning does. Latch 5/5, CRC_STS_SEL 1 and CMD TX
+		 * delay 9 in HS400 come from the mt6797 quirks.
+		 */
+		mmc-hs400-1_8v;
+		mediatek,hs400-ds-dly3 = <20>;
 		vmmc-supply = <&vemc_fixed>;
 		vqmmc-supply = <&vio18_fixed>;
 		non-removable;
