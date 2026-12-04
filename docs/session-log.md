@@ -584,3 +584,13 @@ Pre-flash check (eMMC = root disk; DT + driver, no config change):
   the logger does not skip hs400_tuning yet (cosmetic, open).
   HS400 data reads use the DS strobe, so h1's HS200 data-window tie no
   longer applies at runtime.
+
+## 2026-12-04 h3: eMMC log noise
+
+- msdc0 DT: no-sdio, no-sd (soldered eMMC): the core no longer sends the
+  SDIO/SD probe commands (CMD5/52/55/8) whose timeouts mainline prints
+  as msdc_track_cmd_data warnings at every boot.
+- mt6797 bus-error logger skips hs400_tuning (the DS DLY1 scan's failing
+  EXT_CSD reads), as mainline's msdc_track_cmd_data already does.
+- No change to timing, clocks or tuning. Check: no msdc_track_cmd_data
+  and no "mt6797 bus error" lines after boot; HS400 as h2.

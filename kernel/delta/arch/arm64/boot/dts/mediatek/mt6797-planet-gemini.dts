@@ -458,6 +458,9 @@
 		vmmc-supply = <&vemc_fixed>;
 		vqmmc-supply = <&vio18_fixed>;
 		non-removable;
+		/* soldered eMMC: skip the core's SDIO/SD probe commands */
+		no-sdio;
+		no-sd;
 	};
 };
 
