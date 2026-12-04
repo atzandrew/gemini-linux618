@@ -634,3 +634,15 @@ Pre-flash check (new config + a voltage rail; rule 5):
   after): check the rail, then modprobe panfrost by hand.
 - Way back: h3-boot.img. Pass: vgpu 975 mV enabled; panfrost probes
   (GPU_ID 0x0880...), no GPU fault; an EGL/GLES render on the render node.
+- g1 (eed1659): PASS.
+  - vgpu: "Bringing 700000uV into 975000-975000uV", enabled; RT5735 found
+    on i2c7 0x1c.
+  - mfg domain off at probe; panfrost (modprobe by hand, first boot):
+    "mali-t880 id 0x880 major 0x1 minor 0x0 status 0x8",
+    shader_present 0xf, l2_present 0x1, clock 500.5 MHz.
+  - Mesa 25.0.7 (Debian): renderer "Mali-T880 (Panfrost)".
+  - tools/gltri.c (EGL surfaceless + FBO, 300 frames, readback): 0 GL
+    errors, 32640 red / 32896 blue / 0 other pixels; 10/10 PASS across
+    runtime power cycles (genpd mfg off between runs; 0 panfrost
+    faults/timeouts, 0 power-domain errors).
+  - Blacklist removed, reboot: panfrost loads at boot (5.6 s), render PASS.
