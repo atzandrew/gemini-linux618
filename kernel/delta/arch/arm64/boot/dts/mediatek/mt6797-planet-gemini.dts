@@ -406,8 +406,8 @@
 	 *  - hclk is msdc50_0_hclk_sel, and the msdc50_0 mux is routed to
 	 *    msdcpll_d2: unrouted, mtk-sd's clock-stable poll (no timeout,
 	 *    mtk-sd.c:1073 in v6.18.58) hung the boot.
-	 * Baseline speed: high speed (52 MHz) only. HS200/HS400 come later
-	 * with the 6.6 port's mtk-sd tuning work (stock runs HS400).
+	 * HS200 since h1 (below); HS400 later (stock runs HS400 from a
+	 * 400 MHz msdcpll).
 	 */
 	msdc0: mmc@11230000 {
 		compatible = "mediatek,mt6797-mmc", "mediatek,mt2701-mmc";
@@ -422,8 +422,26 @@
 		pinctrl-0 = <&msdc0_pins_default>;
 		pinctrl-1 = <&msdc0_pins_default>;
 		bus-width = <8>;
-		max-frequency = <52000000>;
+		/*
+		 * h1: HS200 at 192 MHz (msdcpll_d2, mtk-sd mode 1), as the 6.6
+		 * port's passing build g (gemini-nixos docs/emmc-hs200.md, 3 x
+		 * 1 GiB integrity runs per boot over 4 boots). mtk-sd
+		 * "mediatek,mt6797-mmc" carries the vendor 3.18 controller and
+		 * pad settings (latch 3 above 100 MHz, separate CMD/DAT tuning,
+		 * CKGEN 0, PATCH_BIT1 TA 0, TDSEL 0xcccc), the widest-window
+		 * delay choice and one retune 500 ms after the init tuning; every
+		 * setting is an mtk_sd.mt6797_* parameter. Back out: 52000000 and
+		 * drop mmc-hs200-1_8v.
+		 */
+		max-frequency = <200000000>;
+		/*
+		 * INT_DAT_LATCH_CK_SEL (PATCH_BIT0[9:7]) for HS200: vendor autok.c
+		 * execute_online_tuning_hs200() starts at AUTOK_LATCH_CK_VALUE 1
+		 * (mainline default 0 failed sustained reads at 192 MHz, 6.6 port).
+		 */
+		mediatek,latch-ck = <1>;
 		cap-mmc-highspeed;
+		mmc-hs200-1_8v;
 		vmmc-supply = <&vemc_fixed>;
 		vqmmc-supply = <&vio18_fixed>;
 		non-removable;

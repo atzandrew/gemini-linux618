@@ -485,3 +485,32 @@ Pre-flash check (rule 5: new kernel config GEMINI_OVL_M4U, display path):
   mapping" warning is the expected first try before attach (no page table
   yet); the retry after attach maps it (core iommu.c:3050-3062), as on the
   Cosmo.
+
+## 2026-12-04 h1: eMMC HS200 at 192 MHz (built)
+
+- mtk-sd.c delta = 6.18.58 mtk-sd.c + the 6.6 port's "mediatek,mt6797-mmc"
+  quirks (gemini-nixos 196af1d, docs/emmc-hs200.md: vendor 3.18 receipts
+  for every value): pads (DRV 1, SMT, TDSEL 0xcccc, RDSEL 0; LK already
+  had all but TDSEL), PATCH_BIT0 CKGEN 0, PATCH_BIT1 TA 0 / MA vendor,
+  resp/CRC latch 3 above 100 MHz (2 at or below), EMMC50 CRC_STS_SEL 0
+  outside HS400, separate CMD/DAT tuning, widest-window delay choice,
+  one retune 500 ms after the init tuning, bus-error and tuning-window
+  logs (`dmesg | grep mt6797`). 15 of 17 hunks applied; get_best_delay and
+  the compat field by hand (6.18: 64-bit delay maps; the eMMC still tunes
+  32 taps, so the windows match 6.6).
+- DT msdc0: max-frequency 200 MHz (msdcpll_d2 192 MHz, mode 1),
+  mediatek,latch-ck 1, mmc-hs200-1_8v. Was HS52 (48 MHz, 43 MB/s, e1).
+- tools/emmc-check.sh from gemini-nixos (1 GiB write + read-back rounds,
+  retune and error counts).
+
+Pre-flash check (eMMC = root disk; DT + driver, no config change):
+- Writes: MSDC0 controller registers and the MSDC0 pad registers in
+  IOCFG_B (0x10002400: TDSEL 0xcccc; DRV/SMT/RDSEL rewritten with LK's
+  values). No PMIC, regulator, watchdog, reset, key, panel or display
+  change; vmmc/vqmmc stay the fixed rails.
+- Risk: a marginal bus corrupts data quietly; the 6.6 failures (192 MHz
+  without latch-ck; 96 MHz with the wrong latch) showed as CRC errors /
+  root mount failure, and userdata stayed clean. Failing boot = rescue
+  initramfs (USB shell) or no root; way back = flash i2a-boot.img.
+- Pass: mmc0 HS200 192 MHz, emmc-check.sh 1024 3 = PASS (no mismatch, 0
+  retunes, 0 bus errors in the run), over at least two boots.
