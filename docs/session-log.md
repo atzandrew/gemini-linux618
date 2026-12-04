@@ -545,3 +545,9 @@ Pre-flash check (rule 5: watchdog/reset path):
   registration), as the 6.6 handler. Also on rb1's boot: init tuning DAT
   window fff01fff (tie 13/13, first kept -> delay 6), first read CMD18
   CRC -84, retune -> 20, clean after (the 6.6 port saw the same tie).
+- rb2 (294c5dd): PASS. `systemctl reboot` over SSH self-boots (new
+  boot_id, back in ~30 s, no key); Ctrl+Alt+Fn+Del on the console (systemd
+  ctrl-alt-del.target = reboot) self-boots too (owner). h1 eMMC on these
+  boots: init DAT window fff80fff -> 25, 0 bus errors.
+- Wi-Fi association PASS (owner joined a WPA2 network with sudo nmcli):
+  wlan0 DHCP, reconnects after reboot; HTTPS download over wlan0 ~3.2 MB/s.
