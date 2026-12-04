@@ -408,3 +408,11 @@ Pre-flash check (rule 5: new kernel config, display power domain):
 - Watch: screen keeps LK's console through boot (any flicker, colour
   change or black = stop). Then: scpsys probe without WARN, genpd
   summary, larb/M4U binding, wlan0/hci0.
+- i1b booted (94413de, build #10): PASS, screen watched by the owner
+  through boot and an fbcon text banner afterwards (clean, no flicker).
+  scpsys probe: no WARN, no failed power-on. genpd: mm on (framebuffer,
+  smi_common, larb0, larb5 attached; larbs suspended); vdec, venc, isp,
+  mjc, audio, mfg_async off-0 after boot. PWR_STATUS 0x2a00005e / 2ND
+  0x2a00004e and DIS_PWR_CON 0x0e0d read back exactly as before i1b, so
+  the domains end where LK left them. M4U binds all five larbs. boot-ok,
+  wlan0, hci0 unchanged.
