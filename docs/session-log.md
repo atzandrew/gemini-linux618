@@ -375,3 +375,36 @@ MTK_MMSYS, COMMON_CLK_MT6797_{MMSYS,IMGSYS,VDECSYS,VENCSYS}=y):
   random address) and hci0 unchanged; LK console unchanged.
 - Still logged, older and separate: topckgen "Trying to register
   duplicate clock ID: 84" (a duplicate in the mainline MT6797 top table).
+
+## 2026-12-04 i1b: scpsys on (built; first boot with the owner watching)
+
+- CONFIG_MTK_SCPSYS=y (legacy mtk-scpsys, MT6797 data; empty-slot fix
+  a4a97f2). power-domains on smi_common/larb0/larb5 (MM), larb1 (VDEC),
+  larb3 (VENC), larb6 (ISP); the simple-framebuffer holds MM plus
+  MM_SMI_COMMON and MM_SMI_LARB0. build-boot-img.sh: scpsys needs
+  pd_ignore_unused on the cmdline and MM on the framebuffer.
+- Live SPM read on i1a2 before the build (read only): POWERON_CONFIG_EN
+  0x10006000 = 0x1; PWR_STATUS 0x180 = 0x2a00005e, 2ND 0x184 =
+  0x2a00004e; DIS (MM) 0x30c = 0x0e0d (RST_B, ON, ON_2ND set; ISO,
+  CLK_DIS, SRAM_PDN bit 8 clear); VDEC 0x300 0x1f12, VENC 0x304 0xff12,
+  ISP 0x308 0x3f12, MJC 0x310 0x1f12, AUDIO 0x314 0x3330ff12, MFG_ASYNC
+  0x334 0x12 (all off); infracfg PROTECTEN 0x220 = 0x104b8, PROTECTSTA1
+  0x228 = 0xe0415cb8 (MM bits 1-2 clear).
+
+Pre-flash check (rule 5: new kernel config, display power domain):
+- MM (LK's scanout): scpsys_power_on() rewrites DIS_PWR_CON with the bits
+  it already holds (ON, ON_2ND set; CLK_DIS and ISO cleared, already 0;
+  RST_B set, already 1; SRAM_PDN bit 8 cleared, already 0) and clears
+  bus protect bits 1-2, already clear. Its "mm" clock (mm_sel) is
+  already running. No value changes on a live MM domain.
+- Real power-ups: VDEC, VENC, ISP, MJC, AUDIO, MFG_ASYNC (standard
+  sequence, bounded polls; a failure logs and leaves the domain off).
+  pd_ignore_unused keeps them on; idle current may rise.
+- MM is held by simpledrm (framebuffer power-domains) and pinned by
+  pd_ignore_unused. Larbs and smi_common never runtime-resume (no
+  consumer), so no SMI write; the M4U stays without hw_init.
+- Untouched: PMIC, watchdog, reset, keys, panel, DSI, bias GPIOs, DISP
+  registers; no sleep. Escapes unchanged.
+- Watch: screen keeps LK's console through boot (any flicker, colour
+  change or black = stop). Then: scpsys probe without WARN, genpd
+  summary, larb/M4U binding, wlan0/hci0.

@@ -79,7 +79,13 @@ grep -qE '^CONFIG_SUSPEND=y' "$KCONF" && refuse "CONFIG_SUSPEND=y (no sleep befo
 # larb port to the M4U on its first runtime resume; for the display that
 # needs the identity map of LK's framebuffer first (I2). Until then: none.
 grep -qE '^\s*iommus\s*=' <<<"$DTS_TEXT" && refuse "iommus consumer in DTB (I2 step, display identity map first)"
-grep -qE '^CONFIG_MTK_SCPSYS(_PM_DOMAINS)?=y' "$KCONF" && refuse "scpsys on (I1b: fix the mt6797 empty-slot probe first)"
+# I1b: scpsys powers every domain on at probe and genpd may cut unused ones
+# later; LK's scanout lives in MM, so the framebuffer must hold it.
+if grep -qE '^CONFIG_MTK_SCPSYS=y' "$KCONF"; then
+	grep -qE 'pd_ignore_unused' <<<"$CMDLINE" || refuse "scpsys on without pd_ignore_unused"
+	awk '/framebuffer@7dfb0000 \{/,/\};/' <<<"$DTS_TEXT" | grep -q 'power-domains' \
+		|| refuse "scpsys on but the framebuffer does not hold MM"
+fi
 
 RD="$(mktemp -d)"
 trap 'rm -rf "$RD"' EXIT

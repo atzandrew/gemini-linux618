@@ -77,6 +77,16 @@
 			height = <2160>;
 			stride = <4352>;
 			format = "a8r8g8b8";
+			/*
+			 * I1b: LK's scanout runs through MM (DISP, larb0,
+			 * smi_common). simpledrm holds this domain and these
+			 * gates, so MM is never "unused" and no SMI runtime-PM
+			 * cycle can gate the clocks while LK's image is shown
+			 * (mt6797-iommu-i1.dtsi, board note).
+			 */
+			power-domains = <&scpsys MT6797_POWER_DOMAIN_MM>;
+			clocks = <&mmsys CLK_MM_SMI_COMMON>,
+				 <&mmsys CLK_MM_SMI_LARB0>;
 		};
 	};
 

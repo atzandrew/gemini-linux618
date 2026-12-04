@@ -15,9 +15,8 @@
  * I1 RULES (see NOTES.md, risk list):
  *  - No "iommus" consumers anywhere. Nothing switches a port to the M4U,
  *    no larb/common is ever runtime-resumed, no SMI/M4U register is written.
- *  - power-domains are given as comments only while CONFIG_MTK_SCPSYS=n:
- *    with the property present and no scpsys provider the larbs defer
- *    forever. Turn them on in I1b together with scpsys.
+ *  - power-domains (I1b) need CONFIG_MTK_SCPSYS=y: without the provider
+ *    the larbs defer forever.
  *  - larb2 (CAM) and larb4 (MJC) stay disabled: their clocks (camsys
  *    CAM_LARB2, mjcsys MJC_SMI_LARB/MJC_LARB4_ASIF/MJC_TOP_CLK_*) have no
  *    mainline driver. The iommu skips disabled larbs (mtk_iommu.c
@@ -55,7 +54,7 @@
 		 */
 		clocks = <&mmsys CLK_MM_SMI_COMMON>, <&mmsys CLK_MM_SMI_COMMON>;
 		clock-names = "apb", "smi";
-		/* I1b: power-domains = <&scpsys MT6797_POWER_DOMAIN_MM>; */
+		power-domains = <&scpsys MT6797_POWER_DOMAIN_MM>;
 	};
 
 	/* Display: OVL0, OVL0_2L, RDMA0, WDMA0, MDP RDMA0/WDMA0/WROT0. MM (DIS) domain. */
@@ -66,7 +65,7 @@
 		mediatek,larb-id = <0>;
 		clocks = <&mmsys CLK_MM_SMI_COMMON>, <&mmsys CLK_MM_SMI_LARB0>;
 		clock-names = "apb", "smi";
-		/* I1b: power-domains = <&scpsys MT6797_POWER_DOMAIN_MM>; */
+		power-domains = <&scpsys MT6797_POWER_DOMAIN_MM>;
 	};
 
 	/* VDEC. Stock: vdec_cken + vdec_larb1_cken, MTCMOS VDE (m4u_hw.c:924-934). */
@@ -77,7 +76,7 @@
 		mediatek,larb-id = <1>;
 		clocks = <&vdecsys CLK_VDEC_CKEN>, <&vdecsys CLK_VDEC_LARB1_CKEN>;
 		clock-names = "apb", "smi";
-		/* I1b: power-domains = <&scpsys MT6797_POWER_DOMAIN_VDEC>; */
+		power-domains = <&scpsys MT6797_POWER_DOMAIN_VDEC>;
 	};
 
 	/* CAM. Stock: cam_larb2, MTCMOS ISP (m4u_hw.c:937-944). No mainline camsys clocks. */
@@ -99,7 +98,7 @@
 		mediatek,larb-id = <3>;
 		clocks = <&vencsys CLK_VENC_1>, <&vencsys CLK_VENC_1>;
 		clock-names = "apb", "smi";
-		/* I1b: power-domains = <&scpsys MT6797_POWER_DOMAIN_VENC>; */
+		power-domains = <&scpsys MT6797_POWER_DOMAIN_VENC>;
 	};
 
 	/*
@@ -124,7 +123,7 @@
 		mediatek,larb-id = <5>;
 		clocks = <&mmsys CLK_MM_SMI_COMMON>, <&mmsys CLK_MM_SMI_LARB5>;
 		clock-names = "apb", "smi";
-		/* I1b: power-domains = <&scpsys MT6797_POWER_DOMAIN_MM>; */
+		power-domains = <&scpsys MT6797_POWER_DOMAIN_MM>;
 	};
 
 	/* IMG (DIP/DPE). Stock: img_larb6, MTCMOS ISP (m4u_hw.c:980-987). */
@@ -135,7 +134,7 @@
 		mediatek,larb-id = <6>;
 		clocks = <&imgsys CLK_IMG_LARB6>, <&imgsys CLK_IMG_LARB6>;
 		clock-names = "apb", "smi";
-		/* I1b: power-domains = <&scpsys MT6797_POWER_DOMAIN_ISP>; */
+		power-domains = <&scpsys MT6797_POWER_DOMAIN_ISP>;
 	};
 };
 
