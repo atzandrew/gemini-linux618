@@ -316,6 +316,29 @@ static const struct mtk_smi_reg_pair mtk_smi_larb6_mt6797_init[] = {
 	{}
 };
 
+/*
+ * [port 6.18 Gemini] LK's own larb0 settings, read on the unit with LK's
+ * picture scanning out (2026-12-04, session log): the display has run on
+ * these since boot. Written instead of the stock table unless
+ * mtk_smi.mt6797_stock_bus=1, so switching OVL0 to the M4U changes nothing
+ * else on the live path (cosmo-linux618 b511341 does the same on MT6771).
+ * Stock's values only balance bandwidth between engines that compete
+ * (video, camera); none runs yet. A/B them once a display driver does.
+ */
+static bool mt6797_stock_bus;
+module_param(mt6797_stock_bus, bool, 0444);
+MODULE_PARM_DESC(mt6797_stock_bus,
+		 "MT6797: write stock SMI bus tables to larb0/common (default: LK's)");
+
+static const struct mtk_smi_reg_pair mtk_smi_larb0_mt6797_lk[] = {
+	{0x14, 0x0}, {SMI_LARB_CMD_THRT_CON, 0x370246},
+	{0x100, 0x0}, {0x104, 0x0}, {0x108, 0x0}, {0x10c, 0x0},
+	{0x110, 0x0}, {0x114, 0x0}, {0x118, 0x0},
+	{0x200, 0x1f}, {0x204, 0x1f}, {0x208, 0x1f}, {0x20c, 0x1f},
+	{0x210, 0x1f}, {0x214, 0x1f}, {0x218, 0x1f}, {0x21c, 0x1f},
+	{}
+};
+
 static const struct mtk_smi_reg_pair *const
 mtk_smi_larb_mt6797_init[MT6797_SMI_LARB_NR] = {
 	mtk_smi_larb0_mt6797_init, mtk_smi_larb1_mt6797_init,
@@ -343,6 +366,8 @@ static int mtk_smi_larb_config_port_mt6797(struct device *dev)
 
 	if (larb->larbid < MT6797_SMI_LARB_NR) {
 		init = mtk_smi_larb_mt6797_init[larb->larbid];
+		if (larb->larbid == 0 && !mt6797_stock_bus)
+			init = mtk_smi_larb0_mt6797_lk;
 		for (i = 0; init[i].offset; i++)
 			writel_relaxed(init[i].value, larb->base + init[i].offset);
 	}
@@ -902,6 +927,17 @@ static const struct mtk_smi_reg_pair mtk_smi_common_mt6797_init[SMI_COMMON_INIT_
 	{SMI_DCM, 0x403},
 };
 
+/* [port 6.18 Gemini] LK's common settings, same read; BUS_SEL LK = 0. */
+static const struct mtk_smi_reg_pair mtk_smi_common_mt6797_lk[SMI_COMMON_INIT_REGS_NR] = {
+	{SMI_L1LEN, 0x3},
+	{0x104, 0x0}, {0x108, 0x0}, {0x10c, 0x0}, {0x110, 0x0},
+	{0x114, 0x0}, {0x118, 0x0}, {0x11c, 0x0},
+	{SMI_READ_FIFO_TH, 0x6400},
+	{SMI_M4U_TH, 0xf7e29ca7},
+	{SMI_FIFO_TH1, 0x0a729cc8},
+	{SMI_DCM, 0x4ff},
+};
+
 static const struct mtk_smi_reg_pair mtk_smi_common_mt8195_init[SMI_COMMON_INIT_REGS_NR] = {
 	{SMI_L1LEN, 0xb},
 	{SMI_M4U_TH, 0xe100e10},
@@ -1107,6 +1143,11 @@ static int __maybe_unused mtk_smi_common_resume(struct device *dev)
 
 	if (common->plat->type != MTK_SMI_GEN2)
 		return 0;
+
+	if (common->plat == &mtk_smi_common_mt6797 && !mt6797_stock_bus) {
+		init = mtk_smi_common_mt6797_lk;
+		bus_sel = 0;
+	}
 
 	for (i = 0; i < SMI_COMMON_INIT_REGS_NR && init && init[i].offset; i++)
 		writel_relaxed(init[i].value, common->base + init[i].offset);

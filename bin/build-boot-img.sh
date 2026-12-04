@@ -78,7 +78,16 @@ grep -qE '^CONFIG_SUSPEND=y' "$KCONF" && refuse "CONFIG_SUSPEND=y (no sleep befo
 # I1a: M4U/SMI drivers without consumers. An "iommus" property switches a
 # larb port to the M4U on its first runtime resume; for the display that
 # needs the identity map of LK's framebuffer first (I2). Until then: none.
-grep -qE '^\s*iommus\s*=' <<<"$DTS_TEXT" && refuse "iommus consumer in DTB (I2 step, display identity map first)"
+# I2a: exactly one consumer, OVL0 through gemini-ovl-m4u, and only with
+# LK's buffers mapped 1:1 (iommu-addresses).
+n_iommus=$(grep -cE '^\s*iommus\s*=' <<<"$DTS_TEXT" || true)
+if [ "$n_iommus" -gt 0 ]; then
+	[ "$n_iommus" -eq 1 ] || refuse "more than one iommus consumer in DTB"
+	awk '/ovl@1400b000 \{/,/\};/' <<<"$DTS_TEXT" | grep -qE '^\s*iommus\s*=' \
+		|| refuse "iommus outside the OVL0 node"
+	grep -q 'planet,gemini-ovl-m4u' <<<"$DTS_TEXT" || refuse "OVL0 consumer without gemini-ovl-m4u"
+	grep -qE '^\s*iommu-addresses\s*=' <<<"$DTS_TEXT" || refuse "iommus without LK's 1:1 map"
+fi
 # I1b: scpsys powers every domain on at probe and genpd may cut unused ones
 # later; LK's scanout lives in MM, so the framebuffer must hold it.
 if grep -qE '^CONFIG_MTK_SCPSYS=y' "$KCONF"; then

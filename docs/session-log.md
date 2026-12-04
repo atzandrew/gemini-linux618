@@ -440,3 +440,36 @@ Read with devmem only from blocks whose MMSYS gates are open
 - For I2: the identity map has to cover L0 and L3, i.e. at least
   0x7dfb0000-0x7f19e100; mapping LK's whole reservation
   (0x7dfb0000 + 0x1f90000) is the simple form.
+
+## 2026-12-04 i2a: LK's scanout through the M4U (built; owner watching)
+
+- Consumer: new `ovl@1400b000` (compatible planet,gemini-ovl-m4u) with
+  iommus = DISP_OVL0 (larb0 port 0), power-domains MM and memory-region
+  lk_scanout; /lk-scanout@7dfb0000 maps LK's mblock-3-framebuffer
+  (0x7dfb0000 + 0x1f90000, both LK pages) 1:1, outside /reserved-memory.
+  gemini-ovl-m4u only runtime-resumes itself; it writes no OVL register.
+- SMI: larb0 and common get LK's values (2026-12-04 read) on resume, not
+  stock's tables (mtk_smi.mt6797_stock_bus=1 for those). The switch
+  itself is the only change on the live display path. DOMN 0x44444444
+  stays stock (M4U domain; stock writes it before switching DISP ports).
+- Source checks (notes I2 plan): 4 GB mode maps 0x7dfb0000 to the same
+  DRAM (bit 32 in the PTE, remap region B); the core maps direct regions
+  right after attach, before larb0 resumes, and MMU_EN is written last;
+  CTRL gets only TF_PROT_TO_PROGRAM_ADDR, INT_HANG_EN stays 0.
+- build-boot-img.sh: one iommus consumer only, in the OVL0 node, with
+  gemini-ovl-m4u and an iommu-addresses map.
+
+Pre-flash check (rule 5: new kernel config GEMINI_OVL_M4U, display path):
+- Boot writes in order: M4U hw_init (CTRL, IVRP, IRQ enables, MT6797 extras,
+  PT_BASE); larb0 resume: LK's own bus values (no change), DOMN 4s, SEC_EN
+  port 0 cleared (already 0), MMU_EN = 0x1 last. smi_common: LK's values
+  (no change), BUS_SEL 0 (no change).
+- Expected: LK's picture/console unchanged; OVL0 L0 and L3 now read
+  through the identity map. A wrong map shows as garbage/black (fault ->
+  protect buffer, no bus hang) and an M4U fault log.
+- Untouched: OVL/RDMA/DSI/mutex registers, panel, bias GPIOs, PMIC,
+  watchdog, reset, keys; no sleep. Escapes unchanged. Way back:
+  i1b-boot.img.
+- Checks: gemini-ovl-m4u probe line, no "IOMMU driver was not able to
+  establish FW requested direct mapping", no M4U fault, larb0 0xfc0 =
+  0x1, M4U PT_BASE != 0, iommu_group on ovl@1400b000, picture by eye.

@@ -18,6 +18,7 @@
 #include "mt6797.dtsi"
 /* I1a: M4U + SMI common + larbs, no consumers (bin/build-boot-img.sh guard) */
 #include "mt6797-iommu-i1.dtsi"
+#include <dt-bindings/memory/mt6797-larb-port.h>
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/input/input.h>
 #include <dt-bindings/phy/phy.h>
@@ -88,6 +89,33 @@
 			clocks = <&mmsys CLK_MM_SMI_COMMON>,
 				 <&mmsys CLK_MM_SMI_LARB0>;
 		};
+	};
+
+	/*
+	 * I2a: LK's display buffers (its no-map mblock-3-framebuffer: layer 0
+	 * 0x7dfb0000, layer 3 page 1 0x7e8b8000, read 2026-12-04), mapped 1:1
+	 * (iova = pa) in OVL0's IOMMU domain so the scanout survives the port
+	 * switch, as stock maps LK's buffer at mva = pa (primary_display.c:
+	 * 6448-6463). NOT under /reserved-memory: a second node over LK's
+	 * range there stops the boot (6.6 port; cosmo-linux618 b511341).
+	 */
+	lk_scanout: lk-scanout@7dfb0000 {
+		reg = <0 0x7dfb0000 0 0x1f90000>;
+		iommu-addresses = <&ovl0 0 0x7dfb0000 0 0x1f90000>;
+	};
+
+	/*
+	 * I2a: OVL0 (stock mt6797.dtsi disp_ovl0@1400b000) as the M4U consumer
+	 * for larb0 port 0. Bound by gemini-ovl-m4u, which writes no OVL
+	 * register. Only this port goes virtual: RDMA0 runs direct link and
+	 * OVL0_2L/OVL1_2L have no layers (2026-12-04 read).
+	 */
+	ovl0: ovl@1400b000 {
+		compatible = "planet,gemini-ovl-m4u";
+		reg = <0 0x1400b000 0 0x1000>;
+		power-domains = <&scpsys MT6797_POWER_DOMAIN_MM>;
+		iommus = <&iommu M4U_PORT_DISP_OVL0>;
+		memory-region = <&lk_scanout>;
 	};
 
 	/* 4 GiB LPDDR3; LK rewrites this node with its own map. */
