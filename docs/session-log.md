@@ -191,3 +191,15 @@ boots the same image and resets again until reflashed or held);
   /var/lib/gemini-boot/state as on the Astro; gemini.noroot stays in the
   rescue shell. Watchdog handed to systemd (RuntimeWatchdogSec=30s).
 - Root image: gemini-debian DEVICE=gemini618.
+
+## 2026-12-03 — r1 PASS: Debian trixie on userdata
+
+- r1-boot.img (sha256 ac60dc0c…) + gemini-debian 044cc9d rootfs on p29.
+  Root switch taken, tripwire OK, `systemctl is-system-running` =
+  running, no failed units, startup 1.9 s kernel + 14.9 s userspace.
+- 8 CPUs, 3.6 GiB, / grown to 55 G (gemini-growfs), only mmcblk0p29
+  writable. SSH over USB (10.15.20.1).
+- Errors in the journal: "watchdog did not stop" (the intended handover
+  to systemd) and a pstore zlib message (old records).
+- Clock starts at a stale time (no RTC driver yet; no network for
+  timesyncd over the SSH-only USB link).
