@@ -226,6 +226,44 @@
 	 * driver yet, so they are described as fixed rails that Linux cannot
 	 * switch (the MMC core only needs a voltage range from them).
 	 */
+	/*
+	 * PMIC wrapper (stock mt6797.dtsi pwrap@1000d000, SPI 178 level-high;
+	 * clocks as the 6.6 port). LK has initialised it (INIT_DONE2), so the
+	 * driver skips pwrap_init() and the PMIC-side DEW setup. Only the
+	 * MT6351's four CONSYS VCN LDOs are described, with no voltage
+	 * constraints (fixed in the driver, never set) and no always-on/boot-on:
+	 * Linux reads their state and does not switch them until a consumer
+	 * (CONSYS) exists. No PMIC keys, RTC, codec or other rails here.
+	 */
+	pwrap: pwrap@1000d000 {
+		compatible = "mediatek,mt6797-pwrap";
+		reg = <0 0x1000d000 0 0x1000>;
+		reg-names = "pwrap";
+		interrupts = <GIC_SPI 178 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&topckgen CLK_TOP_MUX_PMICSPI>,
+			 <&infrasys CLK_INFRA_PMIC_AP>;
+		clock-names = "spi", "wrap";
+
+		pmic: pmic {
+			compatible = "mediatek,mt6351";
+
+			regulators {
+				mt6351_vcn18_reg: vcn18 {
+					regulator-name = "vcn18";
+				};
+				mt6351_vcn28_reg: vcn28 {
+					regulator-name = "vcn28";
+				};
+				mt6351_vcn33_bt_reg: vcn33_bt {
+					regulator-name = "vcn33_bt";
+				};
+				mt6351_vcn33_wifi_reg: vcn33_wifi {
+					regulator-name = "vcn33_wifi";
+				};
+			};
+		};
+	};
+
 	vemc_fixed: regulator-vemc {
 		compatible = "regulator-fixed";
 		regulator-name = "vemc";

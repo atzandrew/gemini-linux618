@@ -217,3 +217,24 @@ boots the same image and resets again until reflashed or held);
 - Pre-flash: writes = i2c5 controller, GPIO58 (AW9523 SHDN, stock
   aw9523_hwen), AW9523 registers. No PMIC, panel or sleep change; watchdog
   and key-reset escapes unchanged. kb1-boot.img sha256 93e936eb…
+
+## 2026-12-03 — w1: PMIC wrapper + MT6351 VCN regulators (read only)
+
+First step to Wi-Fi (the CONSYS VCN rails come from the MT6351).
+- pwrap: mainline mtk-pmic-wrap (mt6797 + mt6351 slave already in 6.18),
+  reset made optional (no MT6797 reset provider; only pwrap_init() uses
+  it, and LK has set INIT_DONE2 so that is skipped). DT node as stock
+  (SPI 178 level-high) with the 6.6 port's clocks.
+- mt6351-regulator: the 6.6 port's minimal driver (VCN18, VCN28,
+  VCN33_BT, VCN33_WIFI enable bits only, fixed voltages), with its probe
+  write (VCN28 ON_CTRL) removed: that belongs to the CONSYS power-on.
+  DT rails carry no voltage, always-on or boot-on properties.
+- build-boot-img.sh guard now allows the pwrap + MT6351 regulator child
+  and refuses PMIC keys/RTC/codec nodes, other MT6351 function nodes,
+  set voltages/always-on/boot-on under the pwrap, and the PMIC keys,
+  MT6397 MFD and RTC drivers.
+- Pre-flash: writes = pwrap wrapper registers in probe (WACS2/INT/WDT
+  enables, as on the 6.6 port), no PMIC register writes; regulator
+  registration reads the four enable bits. regulator_ignore_unused stays.
+  Acceptance includes the power + side-key reset (rule 5).
+  w1-boot.img sha256 dcb85d4f…

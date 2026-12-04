@@ -51,19 +51,22 @@ file -L "$BUSYBOX" | grep -q "aarch64.*statically linked" \
 
 refuse() { echo "REFUSING ($1): see AGENTS.md rules 4 and 5" >&2; exit 1; }
 DTS_TEXT="$("$DTC" -q -I dtb -O dts "$DTB")"
-# Rule 5, strand risk: nothing may reach the PMIC until the MT6351 work is
-# reviewed (power-key reset lives in TOP_RST_MISC 0x02b6), and the A72
-# cluster must stay off.
-grep -qE '"mediatek,mt6797-pwrap"' <<<"$DTS_TEXT" \
-	&& { awk '/"mediatek,mt6797-pwrap"/{f=1} f{print} f&&/^\t*};$/{exit}' <<<"$DTS_TEXT" \
-		| grep -q 'status = "disabled"' || refuse "pwrap node enabled"; }
-grep -qE '"mediatek,mt6351[^"]*"' <<<"$DTS_TEXT" && refuse "mt6351 node in DTB"
+# Rule 5, strand risk: the PMIC is reached only through the wrapper's
+# MT6351 child with its regulators subnode (CONSYS VCN LDOs, w1). No PMIC
+# keys (power-key reset lives in TOP_RST_MISC 0x02b6), RTC, codec, other
+# MT6351 functions or always-on/boot-on/voltage settings on its rails.
+# The pwrap node's body (from its compatible line to its closing brace).
+PWRAP_NODE="$(awk '/"mediatek,mt6797-pwrap"/{f=1; d=1; print; next}
+	f{print; d+=gsub(/{/,"{"); d-=gsub(/}/,"}"); if (d<=0) exit}' <<<"$DTS_TEXT")"
+grep -qE '"mediatek,mt6351-[a-z]+"' <<<"$DTS_TEXT" && refuse "MT6351 function node other than the regulator child"
+grep -qE 'regulator-(always-on|boot-on|min-microvolt|max-microvolt)' <<<"$PWRAP_NODE" \
+	&& refuse "MT6351 rail with always-on/boot-on/voltage set"
 grep -qE 'mediatek,mt63[0-9]+-keys' <<<"$DTS_TEXT" && refuse "PMIC keys node in DTB"
 # LK needs the A72 nodes (target_fdt_cpus); only maxcpus=8 keeps them off.
 grep -q '"arm,cortex-a72"' <<<"$DTS_TEXT" && ! grep -qw 'maxcpus=8' <<<"$CMDLINE" \
 	&& refuse "A72 CPU nodes in DTB without maxcpus=8"
-grep -qE '^CONFIG_(MTK_PMIC_WRAP|KEYBOARD_MTK_PMIC)=' "$KCONF" \
-	&& refuse "pwrap/PMIC keys driver in kernel config"
+grep -qE '^CONFIG_(KEYBOARD_MTK_PMIC|MFD_MT6397|RTC_DRV_MT6397)=' "$KCONF" \
+	&& refuse "PMIC keys/MFD/RTC driver in kernel config"
 # Rule 4, panel: no display pipeline, no panel, no bias regulator, and no
 # system sleep (the panel must be powered off before any sleep, and the
 # code that does that is not ported yet).
