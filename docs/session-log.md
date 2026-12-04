@@ -416,3 +416,27 @@ Pre-flash check (rule 5: new kernel config, display power domain):
   0x2a00004e and DIS_PWR_CON 0x0e0d read back exactly as before i1b, so
   the domains end where LK left them. M4U binds all five larbs. boot-ok,
   wlan0, hci0 unchanged.
+
+## 2026-12-04 I2 prep: LK's live display and SMI state (read only, i1b)
+
+Read with devmem only from blocks whose MMSYS gates are open
+(MMSYS_CG_CON0 0x14000100 = 0x00110000: only OVL1 and RDMA1 gated).
+- OVL0 (0x1400b000): EN 1, ROI 1080x2160, SRC_CON 0x9 = layers 0 and 3.
+  - L0: addr 0x7dfb0000, 1080x2160, pitch 0x1100 (= simple-framebuffer).
+  - L3: addr 0x7e8b8000, 1080x2160, pitch 0x10e0 (4320), CON 0x21ff as
+    L0; buffer ends at 0x7f19e100. A second LK buffer, read by the same
+    OVL0 port.
+- OVL0_2L / OVL1_2L: enabled, no layers. RDMA0: on, MEM_CON 0 and
+  MEM_START_ADDR 0 (direct link from OVL0, no memory reads). Memory
+  reads of LK's scanout = OVL0 L0 + L3 only.
+- LK's reservation mblock-3-framebuffer: 0x7dfb0000 + 0x1f90000 (no-map),
+  covers both buffers.
+- larb0/larb5 MMU_EN (0xfc0) = 0, SEC 0: all ports physical. larb0 0x24 =
+  0x370246 (= stock), 0x14 = 0 (stock 0x7f0), 0x100-0x118 = 0, port
+  limits 0x1f. smi_common bus_sel 0x220 = 0 (stock 0x1554), 0x300 =
+  0x4ff. LK leaves the stock SMI bus init undone.
+- M4U untouched by LK (PT_BASE 0, 0x110 0). infracfg 0xf00 = 0x11403200:
+  bit 13 set, 4 GB mode on; 0x70c = 0.
+- For I2: the identity map has to cover L0 and L3, i.e. at least
+  0x7dfb0000-0x7f19e100; mapping LK's whole reservation
+  (0x7dfb0000 + 0x1f90000) is the simple form.
