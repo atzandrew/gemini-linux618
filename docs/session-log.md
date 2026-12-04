@@ -711,3 +711,17 @@ Pre-flash check (display path; rule 4/5):
 - Way back: g2-boot.img. Pass: driver takes over from simpledrm, console
   (fbcon) still on glass and rotated, hardware vblank ~59 Hz, layer 3 off
   without a visible change, kmscube on glass (warned first), 0 faults.
+- d1 (41f817b): PASS (owner watching the glass).
+  - modprobe by hand: simpledrm handed over (aperture), fb0 =
+    geminipda-drm, console unchanged on glass (owner: "screen is fine").
+    ovl0 L0 addr 0x7dfb0000 (LK buffer, through the I2a 1:1 map), L3
+    (transparent, pitch 4320, 0x7e8b8000) off: SRC_CON 0x9 -> 0x1; rdma0
+    global_con 0x101, 1080x2160; hardware vblank 59.17 Hz (16898 us),
+    as on 6.6; panel-pm "no mediatek,dsi in DT, unavailable".
+  - kmscube on card2 (Mesa 25.0.7, renderer Mali-T880 Panfrost, stock
+    Debian Mesa): 10 s run 582 commits / 570 full-frame copies, copy avg
+    9.7 ms, max 12.1 ms; owner: "solid and looks good". (kmscube quits on
+    readable stdin: over ssh it needs a blocking stdin, e.g.
+    `sleep 12 | kmscube`; the first runs drew one frame and exited.)
+  - Blacklist removed, reboot: geminipda-drm takes over at 6.1 s, after
+    panfrost (5.8 s); 0 driver warnings.
