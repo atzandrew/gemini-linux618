@@ -75,6 +75,11 @@ grep -qE '"(ti,tps65132|solomon,ssd2092|mediatek,mt6797-dsi)"' <<<"$DTS_TEXT" \
 grep -qE '^CONFIG_(DRM_MEDIATEK|REGULATOR_TPS65132|PHY_MTK_MIPI_DSI)=' "$KCONF" \
 	&& refuse "display/bias driver in kernel config"
 grep -qE '^CONFIG_SUSPEND=y' "$KCONF" && refuse "CONFIG_SUSPEND=y (no sleep before panel-off is ported)"
+# I1a: M4U/SMI drivers without consumers. An "iommus" property switches a
+# larb port to the M4U on its first runtime resume; for the display that
+# needs the identity map of LK's framebuffer first (I2). Until then: none.
+grep -qE '^\s*iommus\s*=' <<<"$DTS_TEXT" && refuse "iommus consumer in DTB (I2 step, display identity map first)"
+grep -qE '^CONFIG_MTK_SCPSYS(_PM_DOMAINS)?=y' "$KCONF" && refuse "scpsys on (I1b: fix the mt6797 empty-slot probe first)"
 
 RD="$(mktemp -d)"
 trap 'rm -rf "$RD"' EXIT

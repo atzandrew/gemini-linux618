@@ -1,0 +1,167 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * [port 6.18] I1: MT6797 M4U + SMI nodes, as a snippet to merge into
+ * mt6797.dtsi (or include from the board file after mt6797.dtsi).
+ * Needs dt-bindings/memory/mt6797-larb-port.h (consumers only),
+ * dt-bindings/clock/mt6797-clk.h, dt-bindings/power/mt6797-power.h.
+ *
+ * Addresses, IRQ: stock 3.18 arch/arm64/boot/dts/mt6797.dtsi
+ *   m4u@10205000 SPI 156 level-low (:1902-1906), smi_common@14022000 (:3459),
+ *   smi_larb0@14020000 (:3447), larb5@14021000 (:3453), larb6@15001000
+ *   (:3566), larb1@16010000 (:3652, reg size 0x10000), larb3@17001000
+ *   (:3715), larb2@1a001000 (:3794), larb4@12002000 (:3027).
+ *   Gemini live DT (notes/stock318/cap-20261203/live.dts:2705) matches.
+ *
+ * I1 RULES (see NOTES.md, risk list):
+ *  - No "iommus" consumers anywhere. Nothing switches a port to the M4U,
+ *    no larb/common is ever runtime-resumed, no SMI/M4U register is written.
+ *  - power-domains are given as comments only while CONFIG_MTK_SCPSYS=n:
+ *    with the property present and no scpsys provider the larbs defer
+ *    forever. Turn them on in I1b together with scpsys.
+ *  - larb2 (CAM) and larb4 (MJC) stay disabled: their clocks (camsys
+ *    CAM_LARB2, mjcsys MJC_SMI_LARB/MJC_LARB4_ASIF/MJC_TOP_CLK_*) have no
+ *    mainline driver. The iommu skips disabled larbs (mtk_iommu.c
+ *    mtk_iommu_mm_dts_parse, of_device_is_available) and the explicit
+ *    mediatek,larb-id keeps the other ids right.
+ */
+
+#include <dt-bindings/clock/mt6797-clk.h>
+#include <dt-bindings/power/mt6797-power.h>
+
+/ {
+	iommu: iommu@10205000 {
+		compatible = "mediatek,mt6797-m4u";
+		reg = <0 0x10205000 0 0x1000>;
+		interrupts = <GIC_SPI 156 IRQ_TYPE_LEVEL_LOW>;
+		/*
+		 * No clocks: stock never gates the M4U ("m4u clock is in
+		 * infra domain", m4u_hw.c:2410); no HAS_BCLK.
+		 * No power-domains: the M4U sits in infra (always on); the
+		 * stock m4u node only lists larb clocks/MTCMOS for the larbs.
+		 */
+		mediatek,infracfg = <&infrasys>;	/* 4 GB mode: 0xf00 bit 13 */
+		mediatek,larbs = <&larb0>, <&larb1>, <&larb2>, <&larb3>,
+				 <&larb4>, <&larb5>, <&larb6>;
+		#iommu-cells = <1>;
+	};
+
+	smi_common: smi@14022000 {
+		compatible = "mediatek,mt6797-smi-common";
+		reg = <0 0x14022000 0 0x1000>;
+		/*
+		 * Stock smi_common uses only MM_SMI_COMMON (smi_common.c:1825);
+		 * mainline gen2 wants "apb" + "smi" and MT6797 has no infra
+		 * SMI gate, so the same clock twice (as the 6.6 port did).
+		 */
+		clocks = <&mmsys CLK_MM_SMI_COMMON>, <&mmsys CLK_MM_SMI_COMMON>;
+		clock-names = "apb", "smi";
+		/* I1b: power-domains = <&scpsys MT6797_POWER_DOMAIN_MM>; */
+	};
+
+	/* Display: OVL0, OVL0_2L, RDMA0, WDMA0, MDP RDMA0/WDMA0/WROT0. MM (DIS) domain. */
+	larb0: larb@14020000 {
+		compatible = "mediatek,mt6797-smi-larb";
+		reg = <0 0x14020000 0 0x1000>;
+		mediatek,smi = <&smi_common>;
+		mediatek,larb-id = <0>;
+		clocks = <&mmsys CLK_MM_SMI_COMMON>, <&mmsys CLK_MM_SMI_LARB0>;
+		clock-names = "apb", "smi";
+		/* I1b: power-domains = <&scpsys MT6797_POWER_DOMAIN_MM>; */
+	};
+
+	/* VDEC. Stock: vdec_cken + vdec_larb1_cken, MTCMOS VDE (m4u_hw.c:924-934). */
+	larb1: larb@16010000 {
+		compatible = "mediatek,mt6797-smi-larb";
+		reg = <0 0x16010000 0 0x1000>;
+		mediatek,smi = <&smi_common>;
+		mediatek,larb-id = <1>;
+		clocks = <&vdecsys CLK_VDEC_CKEN>, <&vdecsys CLK_VDEC_LARB1_CKEN>;
+		clock-names = "apb", "smi";
+		/* I1b: power-domains = <&scpsys MT6797_POWER_DOMAIN_VDEC>; */
+	};
+
+	/* CAM. Stock: cam_larb2, MTCMOS ISP (m4u_hw.c:937-944). No mainline camsys clocks. */
+	larb2: larb@1a001000 {
+		compatible = "mediatek,mt6797-smi-larb";
+		reg = <0 0x1a001000 0 0x1000>;
+		mediatek,smi = <&smi_common>;
+		mediatek,larb-id = <2>;
+		/* clocks = <&camsys CLK_CAM_LARB2>, <&camsys CLK_CAM_LARB2>; (missing) */
+		/* power-domains = <&scpsys MT6797_POWER_DOMAIN_ISP>; */
+		status = "disabled";
+	};
+
+	/* VENC + JPEG. Stock: venc_1, MTCMOS VEN (m4u_hw.c:947-954). */
+	larb3: larb@17001000 {
+		compatible = "mediatek,mt6797-smi-larb";
+		reg = <0 0x17001000 0 0x1000>;
+		mediatek,smi = <&smi_common>;
+		mediatek,larb-id = <3>;
+		clocks = <&vencsys CLK_VENC_1>, <&vencsys CLK_VENC_1>;
+		clock-names = "apb", "smi";
+		/* I1b: power-domains = <&scpsys MT6797_POWER_DOMAIN_VENC>; */
+	};
+
+	/*
+	 * MJC. Stock: mjc_smi_larb + mjc_larb4_asif (+ mm_larb4_axi_asif_*
+	 * and mjc_top_clk_0..2 in smi_common.c:1830-1836), MTCMOS MJC.
+	 * No mainline mjcsys clock driver; MM's CLK_MM_LARB4_AXI_ASIF_* exist.
+	 */
+	larb4: larb@12002000 {
+		compatible = "mediatek,mt6797-smi-larb";
+		reg = <0 0x12002000 0 0x1000>;
+		mediatek,smi = <&smi_common>;
+		mediatek,larb-id = <4>;
+		/* power-domains = <&scpsys MT6797_POWER_DOMAIN_MJC>; */
+		status = "disabled";
+	};
+
+	/* Display 2nd: OVL1, OVL1_2L, RDMA1, WDMA1, OD, OVL0_2L (larb5 port), MDP RDMA1/WROT1. */
+	larb5: larb@14021000 {
+		compatible = "mediatek,mt6797-smi-larb";
+		reg = <0 0x14021000 0 0x1000>;
+		mediatek,smi = <&smi_common>;
+		mediatek,larb-id = <5>;
+		clocks = <&mmsys CLK_MM_SMI_COMMON>, <&mmsys CLK_MM_SMI_LARB5>;
+		clock-names = "apb", "smi";
+		/* I1b: power-domains = <&scpsys MT6797_POWER_DOMAIN_MM>; */
+	};
+
+	/* IMG (DIP/DPE). Stock: img_larb6, MTCMOS ISP (m4u_hw.c:980-987). */
+	larb6: larb@15001000 {
+		compatible = "mediatek,mt6797-smi-larb";
+		reg = <0 0x15001000 0 0x1000>;
+		mediatek,smi = <&smi_common>;
+		mediatek,larb-id = <6>;
+		clocks = <&imgsys CLK_IMG_LARB6>, <&imgsys CLK_IMG_LARB6>;
+		clock-names = "apb", "smi";
+		/* I1b: power-domains = <&scpsys MT6797_POWER_DOMAIN_ISP>; */
+	};
+};
+
+/*
+ * Board file (mt6797-planet-gemini.dts), I1: pin the two SMI clocks LK's
+ * scanout depends on, so no SMI runtime-PM cycle can ever gate them while
+ * simpledrm shows LK's framebuffer (simpledrm enables listed clocks,
+ * drivers/gpu/drm/sysfb/simpledrm.c:294). Enabling an already-running
+ * set/clr gate only rewrites its CLR bit. Add power-domains = <&scpsys
+ * MT6797_POWER_DOMAIN_MM> here as well in I1b (simpledrm attaches genpds,
+ * simpledrm.c:513), so MM can never be "unused".
+ *
+ *	framebuffer@7dfb0000 {
+ *		...
+ *		clocks = <&mmsys CLK_MM_SMI_COMMON>, <&mmsys CLK_MM_SMI_LARB0>;
+ *	};
+ *
+ * I2 (display through the M4U, NOT part of I1): identity-map LK's
+ * framebuffer with an iommu-addresses node OUTSIDE /reserved-memory
+ * (cosmo-linux618 b511341: inside, LK stops on its splash), e.g.
+ *
+ *	lk_scanout: lk-scanout@7dfb0000 {
+ *		reg = <0 0x7dfb0000 0 0x8f7000>;
+ *		iommu-addresses = <&disp_ovl0 0 0x7dfb0000 0 0x8f7000>, ...;
+ *	};
+ *
+ * and give the display nodes memory-region = <&lk_scanout> plus
+ * iommus = <&iommu M4U_PORT_DISP_OVL0> etc.
+ */
