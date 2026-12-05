@@ -814,3 +814,34 @@ Pre-flash check (new kernel config; charger = battery voltage/current):
   below ~3.56 V). The guard and the voltage-derived battery cannot see the
   battery off the charger; Plasma warns "low battery". Needs the MT6351
   AUXADC / fuel gauge (C2), as stock and the 6.6 port.
+
+## 2026-12-04 c2: MT6351 fuel gauge (module), built
+
+- kernel/delta/drivers/power/supply/mt6351-gauge.c unchanged from
+  gemini-nixos (devices/planet-geminipda/kernel/modules/mt6351-gauge, on
+  this unit since 2026-10-03); Kconfig/Makefile delta;
+  CONFIG_GEMINI_MT6351_GAUGE=m. No DT node: finds the mt6797-pwrap device
+  and uses its regmap (mtk-pmic-wrap.c devm_regmap_init).
+- Register receipts, stock 3.18 mach/upmu_hw.h: FGADC_CON0 0x0CA4 (:721),
+  CON1 0x0CA6 (:722), CON11 0x0CBA (:732), AUXADC_ADC0 0x0E00 (:793),
+  ADC23 0x0E2E (:816), AUXADC_RQST0_SET 0x0E98 (:869), CHR_CON0 0x0F78
+  (:981).
+- Built with KLOCAL=-ch1: vmlinux code unchanged (only the IKCONFIG copy
+  and build stamp differ), MODVERSIONS and module signing off, vermagic
+  "6.18.58-gemini-ch1 SMP preempt mod_unload aarch64" = the flashed ch1.
+  The module is loaded into the running ch1 kernel; no flash. The next
+  boot image carries the config line.
+
+Pre-flash check (no flash; first PMIC access by this module, rule 5):
+- PMIC writes, the vendor driver's only ones: FGADC_CON0[15:8] read-latch
+  handshake (FG_SW_READ_PRE, then FG_SW_CLEAR, then 0; never resets the
+  counters) and AUXADC_RQST0_SET bit 0 (BATSNS conversion request).
+  Everything else is reads: FGADC_CON1-6/11, AUXADC_ADC23, CHR_CON0.
+- No rail, voltage, key, RTC, reset or watchdog register. No DT change; the
+  build script's MT6351 refusals stay as they are.
+- modprobe by hand with the owner told first; rmmod is the way back (the
+  module holds no hardware state).
+- Pass: mt6351-battery registered; voltage_now plausible on the charger and
+  OFF it (the BQ25896 reads 2.304 V there); current_now sign flips on
+  unplug; battery guard switches to gauge mode; Plasma shows one battery
+  (bq25890_charger battery_supply=0).
