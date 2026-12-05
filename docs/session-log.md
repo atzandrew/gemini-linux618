@@ -797,3 +797,20 @@ Pre-flash check (new kernel config; charger = battery voltage/current):
 - Pass: probe without error; bq25890-charger-0 online and charging on a
   wall charger with REG values matching the DT; bq25890-battery-0
   capacity plausible; Plasma shows a battery; no new warnings.
+- ch1 (15dd365) flashed 2026-12-04: modprobe by hand clean (no-IRQ path),
+  values read back as the DT; blacklist removed. On Dragon's USB-A port
+  and on a 5 V 3 A wall brick the chip reports VBUS_STAT = SDP (500 mA):
+  stock disables BQ D+/D- detection and detects the type with the MT6351
+  BC1.2 block (stock 3.18 pmic_chr_type_det.c, charging_hw_bq25890.c
+  charging_sw_init, switch_charging.c:406-431; DCP input 3.2 A, ILIM pin
+  on, VINDPM 4.5 V). Not ported (C1b). Idle desktop draws ~0.9 A at 4.9 V.
+- Input limit steps on Dragon USB-A: 900 mA -> charge 0-50 mA; 1.2 A ->
+  450 mA; 1.5 A -> 600-750 mA, link held (VBUS 4.7 V). Wall brick at 2.0 A:
+  1.15 A into the cell (VINDPM active at 4.6 V).
+- gemini-debian 211c263/9a76901: battery guard + 2.5 A rule from the 6.6
+  image, UPower critical action Ignore. Guard restores 2.5 A after replug.
+- BQ25896 battery ADC is blind on battery: unplugged at VBAT ~4.0 V,
+  REG02 = 0x11, REG0E = 0x00 (2.304 V) for 40 s, every poll (6.6 saw it
+  below ~3.56 V). The guard and the voltage-derived battery cannot see the
+  battery off the charger; Plasma warns "low battery". Needs the MT6351
+  AUXADC / fuel gauge (C2), as stock and the 6.6 port.
